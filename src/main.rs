@@ -10,11 +10,20 @@
 //     aggregate only, no holder personal data) HTTP 200.
 //   - WRA IoW river stations (1712) and groundwater stations (782)
 //     HTTP 200 keyless; IoW uswg HTTP 401 (auth required).
-//   - MOENV open data requires an API key (invalid-key message probed);
-//     no keyless realtime feed found for subsurface flow / effluent /
-//     reclaimed water / desalination. Those four are shown as
-//     "cannot judge" with official entry links — never fabricated,
-//     never marked safe/normal.
+//   - MOENV open data requires an API key (invalid-key message probed).
+//   - v1.1.0 (2026-12-27): wastewater discharge sensors via NCHC CKAN
+//     wra04 resource -> STA SensorThings (sta.colife.org.tw) keyless
+//     HTTP 200, 17 stations with coordinates/latest m3; the CKAN URL
+//     filter authority_type=營建署 returns 0 (renamed 國土管理署).
+//     Desalination annual snapshot (data.gov.tw 139023 via Twinkle Hub
+//     catalogue -> WRA opendata JSON) keyless HTTP 200, latest year
+//     2025, 25 plants, designed capacity, NO coordinates in dataset
+//     (list/search only, never fabricated points). WRA open-data
+//     landing https://www.wra.gov.tw/cl.aspx?n=4027 links
+//     opendata.wra.gov.tw + data.gov.tw (probed HTTP 200).
+//   - Subsurface flow / reclaimed water: no keyless feed found, shown
+//     as "cannot judge" with official entry links — never fabricated,
+//     never marked safe/normal/compliant.
 // Upstream fetch uses the system curl subprocess (WAF blocks some TLS
 // fingerprints); cache 600s with stale fallback. Binds 127.0.0.1:8936
 // by default, systemd socket activation (fd 3), IDLE_TIMEOUT_SECS idle
@@ -44,6 +53,12 @@ const RES_POINTS: &str = "https://maps.wra.gov.tw/arcgis/rest/services/WMS/GIC_W
 const WATER_RIGHTS: &str = "https://opendata.wra.gov.tw/api/v2/03be73eb-5da8-45d4-87d9-4e78d476a843?format=JSON&size=100000";
 const IOW_RIVER: &str = "https://iot.wra.gov.tw/river/stations";
 const IOW_GW: &str = "https://iot.wra.gov.tw/groundwaterlevel/stations";
+// STA SensorThings wastewater discharge sensors (NCHC CKAN wra04 resource
+// 87a52ef4; authority renamed 營建署 -> 國土管理署, original filter = 0 rows)
+const STA_EFFLUENT: &str = "https://sta.colife.org.tw/STA_WaterResource_v2/v1.0/Datastreams?$expand=Thing,Thing/Locations,Observations($orderby=phenomenonTime%20desc;$top=1)&$filter=Thing/properties/authority_type%20eq%20%27%E5%9C%8B%E5%9C%9F%E7%AE%A1%E7%90%86%E7%BD%B2%27%20and%20substringof(%27Datastream_Category_type=%E6%B1%A1%E6%B0%B4%E6%94%BE%E6%B0%B4%E9%87%8F%E6%84%9F%E6%B8%AC%E5%99%A8%27,description)&$count=true&$top=100";
+// Desalination plants annual snapshot (data.gov.tw 139023 / Twinkle Hub
+// tw/139023 catalogue -> WRA opendata JSON; no coordinates in dataset)
+const DESAL: &str = "https://opendata.wra.gov.tw/api/v2/b3c70ebc-53b6-495e-8df2-540316cb3bac?format=JSON&size=100000";
 const CACHE_TTL_SECS: u64 = 600;
 
 fn now_epoch() -> i64 {
@@ -83,7 +98,7 @@ struct App {
 
 async fn curl_text(url: &str) -> Result<String, String> {
     let out = tokio::process::Command::new("curl")
-        .args(["-sS", "-m", "40", "-A", "taiwan-water-hub/1.0 (open source; contact via GitHub)", url])
+        .args(["-sS", "-m", "40", "-A", "taiwan-water-hub/1.1 (open source; contact via GitHub)", url])
         .output().await.map_err(|e| format!("curl spawn failed: {e}"))?;
     if out.stdout.is_empty() {
         return Err(format!("upstream empty response (curl exit {:?})", out.status.code()));
@@ -122,6 +137,63 @@ fn point(id: &str, cat: &str, name: &str, county: &str, district: &str,
         "lat":lat,"lon":lon,"value":value,"unit":unit,
         "status": if value.is_some() {"ok"} else {"cannot_judge"},
         "detail":detail,"observed_at":observed,"source":source})
+}
+
+/// Parse STA SensorThings wastewater-discharge Datastreams into points.
+/// County/district are not provided by the feed: left empty, never guessed.
+fn parse_effluent(body: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return out };
+    let Some(rows) = v["value"].as_array() else { return out };
+    for r in rows {
+        let props = &r["Thing"]["properties"];
+        let name = props["stationName"].as_str().unwrap_or("");
+        if name.is_empty() { continue; }
+        let coords = &r["observedArea"]["coordinates"];
+        let (lon, lat) = (coords[0].as_f64(), coords[1].as_f64());
+        let obs = r["Observations"].as_array().and_then(|a| a.first());
+        let val = obs.and_then(|o| fnum(&o["result"]));
+        let when = obs.and_then(|o| o["phenomenonTime"].as_str()).unwrap_or("");
+        let unit = r["unitOfMeasurement"]["symbol"].as_str().unwrap_or("m3");
+        out.push(point(
+            &format!("eff-{}", r["@iot.id"].as_i64().unwrap_or(0)),
+            "effluent", name, "", "", lat, lon, val, unit,
+            format!("污水放水量感測器最新值（量測時間見 observed_at，部分測站較舊）；{} {}；縣市/區未提供，不推測；放水量不等於放流水水質合格",
+                props["authority_type"].as_str().unwrap_or(""),
+                props["authority"].as_str().unwrap_or("")),
+            when,
+            "國網中心 CKAN wra04 污水放水量感測器 / STA 水資源物聯網（國土管理署）"));
+    }
+    out
+}
+
+/// Parse desalination annual snapshot: latest year only. The dataset has
+/// no coordinates and no stated capacity unit: lat/lon stay null (list /
+/// search only, no fabricated map point) and the unit is not asserted.
+fn parse_desal(body: &str) -> (Vec<Value>, String) {
+    let mut out = Vec::new();
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(body) else {
+        return (out, String::new());
+    };
+    let latest = rows.iter().filter_map(|r| r["year"].as_str()).max().unwrap_or("").to_string();
+    for r in &rows {
+        if r["year"].as_str() != Some(latest.as_str()) { continue; }
+        let name = r["productionplant"].as_str().unwrap_or("");
+        if name.is_empty() { continue; }
+        out.push(point(
+            &format!("desal-{latest}-{name}"), "desalination", name, "", "",
+            None, None, fnum(&r["designedcapacity"]), "",
+            format!("設計出水量（資料集未標單位；部分廠名標示 CMD 且數值一致）；{}年報，非即時產水；技術 {}；營運 {}；完工 {}；用水標的 {}；備註 {}；無座標欄位，無法上圖，僅清單搜尋",
+                latest,
+                r["seawaterdesalinationtechnology"].as_str().unwrap_or(""),
+                r["operationandmanagementunit"].as_str().unwrap_or(""),
+                r["completionyear"].as_str().unwrap_or(""),
+                r["waterconsumption"].as_str().unwrap_or(""),
+                r["remarks"].as_str().unwrap_or("")),
+            &latest,
+            "水利署開放資料 現有海水淡化廠概況（data.gov.tw 139023 年報）"));
+    }
+    (out, latest)
 }
 
 async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
@@ -269,20 +341,39 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
             "Keyless IoW realtime stations; missing value = cannot judge, not safe", err);
     }
 
-    // 5-8 no keyless realtime feed found: official entry + cannot judge
+    // 5 effluent: STA wastewater discharge sensors (keyless, GIS points)
+    let mut n = 0usize; let mut err = None;
+    match fetch_cached(app, STA_EFFLUENT).await {
+        Ok((b, _, _)) => { let rows = parse_effluent(&b); n = rows.len(); pts.extend(rows); }
+        Err(e) => err = Some(e),
+    }
+    src("effluent","放流水（污水放水量感測）","Effluent (wastewater discharge sensors)",
+        if n>0 {"live"} else {"cannot_judge"}, n,
+        "https://scidm.nchc.org.tw/zh_TW/dataset/wra04/resource/87a52ef4-f1de-4abd-9639-cf989e0a5143",
+        "國網中心 CKAN wra04 → STA 感測器免金鑰即時點位（原營建署篩選已改國土管理署）；最新值時間不一，見各站 observed_at；放水量≠水質合格，縣市/區未提供",
+        "NCHC CKAN wra04 -> STA sensors, keyless GIS points (authority renamed to NLMA); freshness varies per station; discharge volume is not water-quality compliance; county/district not provided", err);
+
+    // 6 desalination: annual snapshot, no coordinates (list/search only)
+    let mut n = 0usize; let mut err = None; let mut dyear = String::new();
+    match fetch_cached(app, DESAL).await {
+        Ok((b, _, _)) => { let (rows, y) = parse_desal(&b); n = rows.len(); dyear = y; pts.extend(rows); }
+        Err(e) => err = Some(e),
+    }
+    src("desalination","海淡水（海水淡化廠年報）","Desalination (plant annual snapshot)",
+        if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://data.gov.tw/dataset/139023",
+        &format!("水利署開放資料年報最新 {dyear} 年設計出水量（經 Twinkle Hub 目錄 tw/139023 溯源至 data.gov.tw/WRA JSON）；非即時產水、資料集無座標與單位，僅清單搜尋、不假造點位"),
+        &format!("WRA annual snapshot, latest year {dyear} designed capacity (traced via Twinkle Hub tw/139023 to data.gov.tw/WRA JSON); not realtime production; no coordinates/unit in dataset, list/search only"), err);
+
+    // 7-8 no keyless feed found: official entry + cannot judge.
+    // WRA open-data landing cl.aspx?n=4027 links opendata.wra.gov.tw.
     for (cat, zh, en, url, nz, ne) in [
-        ("subsurface","伏流水","Subsurface flow","https://opendata.wra.gov.tw/datasets",
-         "未找到免金鑰即時/快照資料集，無法判讀；請至水利署開放資料平台查詢",
-         "No keyless realtime/snapshot dataset found; cannot judge — see WRA open data"),
-        ("effluent","放流水","Effluent","https://data.moenv.gov.tw/",
-         "環境部開放資料需 API 金鑰、IoW uswg 實測 401，無法判讀（不代表合格）",
-         "MOENV data needs an API key and IoW uswg returned 401; cannot judge (not compliant)"),
-        ("reclaimed","再生水","Reclaimed water","https://www.wra.gov.tw/",
-         "未找到免金鑰即時產水量資料集，無法判讀；請至水利署再生水資源整合服務平台",
-         "No keyless realtime production dataset found; cannot judge — see WRA reclaimed-water platform"),
-        ("desalination","海淡水","Desalination","https://www.wra.gov.tw/",
-         "未找到免金鑰即時產水量資料集，無法判讀；請至水利署/自來水公司公告",
-         "No keyless realtime production dataset found; cannot judge — see WRA / water utility notices"),
+        ("subsurface","伏流水","Subsurface flow","https://www.wra.gov.tw/cl.aspx?n=4027",
+         "水利署開放資料入口（cl.aspx?n=4027 → opendata.wra.gov.tw）未找到免金鑰即時/快照資料集，無法判讀",
+         "No keyless realtime/snapshot dataset found via WRA open-data landing (cl.aspx?n=4027); cannot judge"),
+        ("reclaimed","再生水","Reclaimed water","https://www.wra.gov.tw/cl.aspx?n=4027",
+         "水利署開放資料入口未找到免金鑰即時產水量資料集，無法判讀；請至水利署再生水資源整合服務平台",
+         "No keyless realtime production dataset found via WRA open-data landing; cannot judge"),
     ] {
         src(cat, zh, en, "cannot_judge", 0, url, nz, ne, None);
     }
@@ -458,4 +549,32 @@ mod tests {
     }
     #[test]
     fn counties_cover_22() { assert_eq!(COUNTIES.len(), 22); }
+    #[test]
+    fn parse_effluent_sta_fixture() {
+        let body = r#"{"@iot.count":1,"value":[{"@iot.id":426,"name":"污水放流量",
+          "observedArea":{"type":"Point","coordinates":[120.6725,23.960999]},
+          "unitOfMeasurement":{"symbol":"m3"},
+          "Thing":{"properties":{"stationName":"草屯水資源回收中心","authority_type":"國土管理署","authority":"下水道永續營運組"}},
+          "Observations":[{"phenomenonTime":"2026-12-27T04:00:00Z","result":15}]}]}"#;
+        let rows = parse_effluent(body);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["category"], "effluent");
+        assert_eq!(rows[0]["value"], 15.0);
+        assert_eq!(rows[0]["lat"], 23.960999);
+        assert_eq!(rows[0]["county"], "");
+        assert_eq!(parse_effluent("not json").len(), 0);
+    }
+    #[test]
+    fn parse_desal_latest_year_no_coords() {
+        let body = r#"[{"productionplant":"甲廠","designedcapacity":"1000","year":"2024"},
+          {"productionplant":"乙廠","designedcapacity":"500","year":"2025",
+           "seawaterdesalinationtechnology":"RO逆滲透","operationandmanagementunit":"自來水公司",
+           "completionyear":"2020-01-01T00:00:00","waterconsumption":"民生用水","remarks":"無"}]"#;
+        let (rows, year) = parse_desal(body);
+        assert_eq!(year, "2025");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["value"], 500.0);
+        assert!(rows[0]["lat"].is_null() && rows[0]["lon"].is_null());
+        assert_eq!(rows[0]["unit"], "");
+    }
 }

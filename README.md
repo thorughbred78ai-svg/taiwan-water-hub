@@ -5,8 +5,9 @@
 [![Rust](https://img.shields.io/badge/Rust-axum-orange.svg)](https://www.rust-lang.org/)
 
 Unified water-resources GIS for Taiwan in one Rust service: reservoir
-storage, water rights, river level, groundwater, subsurface flow,
-effluent, reclaimed water and desalination on a MapLibre GL map with
+storage, water rights, river level, groundwater, wastewater-discharge
+(effluent) sensors, desalination plants, subsurface flow and reclaimed
+water on a MapLibre GL map with
 keyword / county / district / category search, a synced list, statistics
 and CSV export. Bilingual zh-TW / English UI. Creator: HHHuang. MIT.
 
@@ -29,10 +30,10 @@ curl -s "http://127.0.0.1:8936/api/points?category=reservoir"
 | Water rights | WRA open data, central-authority valid rights, monthly snapshot | Snapshot, county aggregate only |
 | River level | WRA IoW river stations (1,712) | Live (HTTP 200) |
 | Groundwater | WRA IoW groundwater stations (782) | Live (HTTP 200) |
-| Subsurface flow | No keyless realtime/snapshot dataset found | Cannot judge, official link |
-| Effluent | MOENV needs API key; IoW uswg HTTP 401 | Cannot judge, official link |
-| Reclaimed water | No keyless realtime dataset found | Cannot judge, official link |
-| Desalination | No keyless realtime dataset found | Cannot judge, official link |
+| Effluent (wastewater discharge) | NCHC CKAN wra04 resource → STA SensorThings (sta.colife.org.tw), NLMA stations | Live keyless, 17 GIS points; freshness varies; volume ≠ quality compliance |
+| Desalination | WRA annual snapshot via data.gov.tw 139023 (catalogued by Twinkle Hub tw/139023) → opendata.wra.gov.tw JSON | Snapshot keyless, latest 2025, 25 plants; no coordinates/unit in dataset, list/search only |
+| Subsurface flow | WRA open-data landing cl.aspx?n=4027 → opendata.wra.gov.tw; no keyless dataset found | Cannot judge, official link |
+| Reclaimed water | WRA open-data landing cl.aspx?n=4027; no keyless realtime dataset found | Cannot judge, official link |
 
 "Cannot judge" never means safe, normal or compliant. Water-rights
 markers are approximate county centres, not withdrawal locations, and no
@@ -64,8 +65,16 @@ overrides. See docs/BUILD.md, SECURITY.md, docs/SIGNING.md.
   不含縣市核發、不呈現水權人個資；標記為縣市約略中心，非取水位置。
   登記量非實際耗水。
 - 河川水位/地下水：水利署 IoW 免金鑰即時測站。
-- 伏流/放流水/再生水/海淡水：2026-12-27 實測未找到免金鑰即時資料
-  （環境部需金鑰、IoW uswg 回 401），標無法判讀並附官方入口，
+- 放流水（v1.1.0）：國網中心 CKAN wra04 污水放水量感測器資源 →
+  STA SensorThings 免金鑰，17 站 GIS 點位＋最新 m³（原資源篩選
+  營建署回 0 筆，已改國土管理署）；各站時間不一（部分較舊），
+  放水量不等於水質合格，縣市/區未提供不推測。
+- 海淡水（v1.1.0）：Twinkle Hub 目錄 tw/139023 溯源 data.gov.tw
+  139023 → 水利署開放資料 JSON，年報最新 2025 年 25 廠設計出水量；
+  非即時產水，資料集無座標/單位，僅清單搜尋、不假造點位。
+- 水利署開放資料入口 https://www.wra.gov.tw/cl.aspx?n=4027 連結
+  opendata.wra.gov.tw 與 data.gov.tw（實測 200）。
+- 伏流/再生水：未找到免金鑰資料，標無法判讀並附官方入口，
   絕不假造、絕不標示安全/正常/合格。
 - 來源機關含水利署、地調、農水署、國土署、縣市與自來水公司之官方入口
   連結（見 /api/sources）；非官方工具，正式資訊以各機關公告為準。

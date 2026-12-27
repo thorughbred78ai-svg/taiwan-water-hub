@@ -23,7 +23,7 @@ small{color:#475569} .warn{background:#fef9c3;padding:8px 16px;font-size:13px}
 <body>
 <header><h1 id="t-title">台灣統一水資源 GIS 圖台</h1><span class="sub">Taiwan Water Hub · HHHuang · MIT · 127.0.0.1:8936</span>
 <button id="lang">EN</button></header>
-<div class="warn" id="t-warn">無法判讀 ≠ 安全/正常/合格：伏流、放流水、再生水、海淡水未找到免金鑰即時資料，僅提供官方入口。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署等機關公告為準。</div>
+<div class="warn" id="t-warn">無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡為年報設計出水量、無座標僅清單搜尋。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署等機關公告為準。</div>
 <div id="bar">
 <input id="q" placeholder="關鍵字 keyword" size="18">
 <select id="cat"><option value="">全部類別 All</option></select>
@@ -38,7 +38,7 @@ const CATS=[["reservoir","水庫蓄水","Reservoir"],["water_rights","水權","W
 ["river","河川水位","River level"],["groundwater","地下水","Groundwater"],
 ["subsurface","伏流水","Subsurface flow"],["effluent","放流水","Effluent"],
 ["reclaimed","再生水","Reclaimed water"],["desalination","海淡水","Desalination"]];
-const COLORS={reservoir:"#0284c7",water_rights:"#7c3aed",river:"#059669",groundwater:"#d97706"};
+const COLORS={reservoir:"#0284c7",water_rights:"#7c3aed",river:"#059669",groundwater:"#d97706",effluent:"#dc2626",desalination:"#0891b2"};
 let lang=localStorage.getItem("water-hub-lang")||"zh", points=[], sources=[];
 const $=id=>document.getElementById(id);
 CATS.forEach(([v,zh,en])=>{const o=document.createElement("option");o.value=v;o.textContent=zh+" "+en;$("cat").appendChild(o);});
@@ -90,7 +90,7 @@ $("csv").onclick=()=>{const p=new URLSearchParams({q:$("q").value,category:$("ca
 $("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);
   $("lang").textContent=lang==="zh"?"EN":"繁中";
   $("t-title").textContent=lang==="zh"?"台灣統一水資源 GIS 圖台":"Taiwan Water Hub — Unified Water GIS";
-  $("t-warn").textContent=lang==="zh"?"無法判讀 ≠ 安全/正常/合格：伏流、放流水、再生水、海淡水未找到免金鑰即時資料，僅提供官方入口。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署等機關公告為準。":"Cannot judge ≠ safe/normal/compliant: no keyless realtime data found for subsurface flow, effluent, reclaimed water or desalination — official links only. Water rights are county-aggregate snapshots; markers are not withdrawal locations. Unofficial tool; official notices prevail.";
+  $("t-warn").textContent=lang==="zh"?"無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡為年報設計出水量、無座標僅清單搜尋。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署等機關公告為準。":"Cannot judge ≠ safe/normal/compliant: no keyless data found for subsurface flow or reclaimed water — WRA open-data links only. Effluent shows latest wastewater-discharge sensor values (freshness varies; volume is not quality compliance); desalination is an annual designed-capacity snapshot with no coordinates (list/search only). Water rights are county-aggregate snapshots; markers are not withdrawal locations. Unofficial tool; official notices prevail.";
   render();};
 if(lang==="en")$("lang").click();
 load();

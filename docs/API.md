@@ -13,5 +13,8 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 
 Point: `id, category, name, county, district, lat, lon, value, unit,
 status(ok|cannot_judge), detail, observed_at, source`.
-Categories: `reservoir, water_rights, river, groundwater, subsurface,
-effluent, reclaimed, desalination` (last four have no points; see sources).
+Categories: `reservoir, water_rights, river, groundwater, effluent,
+desalination, subsurface, reclaimed`. Effluent = STA wastewater-discharge
+sensors (GIS points, county/district empty). Desalination = annual
+snapshot (lat/lon null, unit empty — not in dataset; list/search only).
+Subsurface/reclaimed have no points; see sources (cannot_judge).
