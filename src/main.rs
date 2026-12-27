@@ -1,0 +1,461 @@
+// Taiwan Water Hub — unified water-resources GIS / 台灣統一水資源 GIS 圖台
+// Creator: HHHuang. License: MIT.
+//
+// Eight categories: reservoir storage, water rights, river level,
+// groundwater, subsurface flow, effluent, reclaimed water, desalination.
+// Live keyless sources probed 2026-12-27 (curl):
+//   - WRA open data reservoir status + daily operations (opendata.wra.gov.tw
+//     api/v2) HTTP 200; ArcGIS GIC_WMS layer 86 reservoir points HTTP 200.
+//   - WRA open data central-authority water rights (monthly snapshot,
+//     aggregate only, no holder personal data) HTTP 200.
+//   - WRA IoW river stations (1712) and groundwater stations (782)
+//     HTTP 200 keyless; IoW uswg HTTP 401 (auth required).
+//   - MOENV open data requires an API key (invalid-key message probed);
+//     no keyless realtime feed found for subsurface flow / effluent /
+//     reclaimed water / desalination. Those four are shown as
+//     "cannot judge" with official entry links — never fabricated,
+//     never marked safe/normal.
+// Upstream fetch uses the system curl subprocess (WAF blocks some TLS
+// fingerprints); cache 600s with stale fallback. Binds 127.0.0.1:8936
+// by default, systemd socket activation (fd 3), IDLE_TIMEOUT_SECS idle
+// exit, BIND_ADDR/PORT overrides, graceful exit(1) on bind failure.
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+use axum::{
+    extract::{Query, State},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Json, Response},
+    routing::get,
+    Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const INDEX: &str = include_str!("index.html");
+const RES_STATUS: &str = "https://opendata.wra.gov.tw/api/v2/2be9044c-6e44-4856-aad5-dd108c2e6679?format=JSON";
+const RES_OPS: &str = "https://opendata.wra.gov.tw/api/v2/51023e88-4c76-4dbc-bbb9-470da690d539?format=JSON&size=1000";
+const RES_POINTS: &str = "https://maps.wra.gov.tw/arcgis/rest/services/WMS/GIC_WMS/MapServer/86/query?where=1%3D1&outFields=RES_NAME,COMPARE_ID,COUNTY,TOWN_NA,ORG_MNG,ENG_NAME&returnGeometry=true&outSR=4326&f=geojson";
+const WATER_RIGHTS: &str = "https://opendata.wra.gov.tw/api/v2/03be73eb-5da8-45d4-87d9-4e78d476a843?format=JSON&size=100000";
+const IOW_RIVER: &str = "https://iot.wra.gov.tw/river/stations";
+const IOW_GW: &str = "https://iot.wra.gov.tw/groundwaterlevel/stations";
+const CACHE_TTL_SECS: u64 = 600;
+
+fn now_epoch() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// (county zh, en, approx centre lat, lon) — water-rights aggregate marker
+/// only, never a withdrawal location.
+const COUNTIES: &[(&str, &str, f64, f64)] = &[
+    ("基隆市","Keelung",25.128,121.742),("臺北市","Taipei",25.038,121.564),
+    ("新北市","New Taipei",25.012,121.465),("桃園市","Taoyuan",24.993,121.301),
+    ("新竹市","Hsinchu City",24.804,120.971),("新竹縣","Hsinchu County",24.839,121.012),
+    ("苗栗縣","Miaoli",24.560,120.821),("臺中市","Taichung",24.138,120.687),
+    ("彰化縣","Changhua",24.078,120.540),("南投縣","Nantou",23.961,120.972),
+    ("雲林縣","Yunlin",23.709,120.431),("嘉義市","Chiayi City",23.480,120.449),
+    ("嘉義縣","Chiayi County",23.452,120.255),("臺南市","Tainan",22.999,120.227),
+    ("高雄市","Kaohsiung",22.620,120.312),("屏東縣","Pingtung",22.676,120.493),
+    ("宜蘭縣","Yilan",24.702,121.738),("花蓮縣","Hualien",23.987,121.601),
+    ("臺東縣","Taitung",22.758,121.144),("澎湖縣","Penghu",23.571,119.579),
+    ("金門縣","Kinmen",24.432,118.318),("連江縣","Lienchiang",26.160,119.951),
+];
+
+fn norm_county(s: &str) -> String {
+    let mut t = s.trim().replace("臺灣省", "").replace("福建省", "").replace('台', "臺");
+    if t.is_empty() { t = "未知".into(); }
+    t
+}
+fn fnum(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+#[derive(Clone)]
+struct App {
+    cache: Arc<Mutex<HashMap<String, (Instant, String)>>>,
+    last_activity: Arc<Mutex<Instant>>,
+}
+
+async fn curl_text(url: &str) -> Result<String, String> {
+    let out = tokio::process::Command::new("curl")
+        .args(["-sS", "-m", "40", "-A", "taiwan-water-hub/1.0 (open source; contact via GitHub)", url])
+        .output().await.map_err(|e| format!("curl spawn failed: {e}"))?;
+    if out.stdout.is_empty() {
+        return Err(format!("upstream empty response (curl exit {:?})", out.status.code()));
+    }
+    String::from_utf8(out.stdout).map_err(|e| format!("upstream not utf8: {e}"))
+}
+
+/// Returns (body, stale, age_secs).
+async fn fetch_cached(app: &App, url: &str) -> Result<(String, bool, u64), String> {
+    {
+        let c = app.cache.lock().unwrap();
+        if let Some((t, body)) = c.get(url) {
+            let age = t.elapsed().as_secs();
+            if age < CACHE_TTL_SECS { return Ok((body.clone(), false, age)); }
+        }
+    }
+    match curl_text(url).await {
+        Ok(body) => {
+            app.cache.lock().unwrap().insert(url.to_string(), (Instant::now(), body.clone()));
+            Ok((body, false, 0))
+        }
+        Err(e) => {
+            let c = app.cache.lock().unwrap();
+            if let Some((t, body)) = c.get(url) {
+                return Ok((body.clone(), true, t.elapsed().as_secs()));
+            }
+            Err(e)
+        }
+    }
+}
+
+fn point(id: &str, cat: &str, name: &str, county: &str, district: &str,
+         lat: Option<f64>, lon: Option<f64>, value: Option<f64>, unit: &str,
+         detail: String, observed: &str, source: &str) -> Value {
+    json!({"id":id,"category":cat,"name":name,"county":county,"district":district,
+        "lat":lat,"lon":lon,"value":value,"unit":unit,
+        "status": if value.is_some() {"ok"} else {"cannot_judge"},
+        "detail":detail,"observed_at":observed,"source":source})
+}
+
+async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
+    let mut pts: Vec<Value> = Vec::new();
+    let mut sources: Vec<Value> = Vec::new();
+    let mut src = |cat: &str, zh: &str, en: &str, status: &str, n: usize,
+                   url: &str, note_zh: &str, note_en: &str, err: Option<String>| {
+        sources.push(json!({"category":cat,"name_zh":zh,"name_en":en,"status":status,
+            "count":n,"official_url":url,"note_zh":note_zh,"note_en":note_en,"error":err}));
+    };
+
+    // 1 reservoir: ArcGIS points + status + ops capacity
+    let (arc, res, ops) = tokio::join!(
+        fetch_cached(app, RES_POINTS), fetch_cached(app, RES_STATUS), fetch_cached(app, RES_OPS));
+    let mut latest: HashMap<String, Value> = HashMap::new();
+    if let Ok((b, _, _)) = &res {
+        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(b) {
+            for r in a {
+                if let Some(id) = r["reservoiridentifier"].as_str() {
+                    let t = r["observationtime"].as_str().unwrap_or("").to_string();
+                    let rep = latest.get(id).map(|o: &Value|
+                        t > o["observationtime"].as_str().unwrap_or("").to_string()).unwrap_or(true);
+                    if rep { latest.insert(id.to_string(), r); }
+                }
+            }
+        }
+    }
+    let mut cap: HashMap<String, f64> = HashMap::new();
+    if let Ok((b, _, _)) = &ops {
+        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(b) {
+            for r in &a {
+                if let (Some(id), Some(c)) = (r["reservoiridentifier"].as_str(), fnum(&r["capacity"])) {
+                    cap.insert(id.to_string(), c);
+                }
+            }
+        }
+    }
+    let mut n = 0usize; let mut err = None;
+    match &arc {
+        Ok((b, _, _)) => {
+            if let Ok(v) = serde_json::from_str::<Value>(b) {
+                if let Some(feats) = v["features"].as_array() {
+                    for f in feats {
+                        let p = &f["properties"]; let g = &f["geometry"]["coordinates"];
+                        let id = p["COMPARE_ID"].as_i64().map(|i| i.to_string()).unwrap_or_default();
+                        let st = latest.get(&id);
+                        let eff = st.and_then(|r| fnum(&r["effectivewaterstoragecapacity"]));
+                        let pct = match (eff, cap.get(&id)) {
+                            (Some(e), Some(c)) if *c > 0.0 => Some((e / c * 1000.0).round() / 10.0),
+                            _ => None,
+                        };
+                        let lvl = st.and_then(|r| fnum(&r["waterlevel"]));
+                        pts.push(point(&format!("res-{id}"), "reservoir",
+                            p["RES_NAME"].as_str().unwrap_or(""),
+                            &norm_county(p["COUNTY"].as_str().unwrap_or("")),
+                            p["TOWN_NA"].as_str().unwrap_or(""),
+                            g[1].as_f64(), g[0].as_f64(), pct, "%",
+                            format!("管理單位 {}；水位 {} m；有效蓄水量 {} 萬m³；容量 {} 萬m³",
+                                p["ORG_MNG"].as_str().unwrap_or(""),
+                                lvl.map(|x| x.to_string()).unwrap_or_else(|| "無法判讀".into()),
+                                eff.map(|x| x.to_string()).unwrap_or_else(|| "無法判讀".into()),
+                                cap.get(&id).map(|x| x.to_string()).unwrap_or_else(|| "無法判讀".into())),
+                            st.and_then(|r| r["observationtime"].as_str()).unwrap_or(""),
+                            "水利署開放資料水庫水情/營運 + ArcGIS GIC_WMS 圖層86"));
+                        n += 1;
+                    }
+                }
+            }
+        }
+        Err(e) => err = Some(e.clone()),
+    }
+    src("reservoir","水庫蓄水","Reservoir storage", if n>0 {"live"} else {"cannot_judge"}, n,
+        "https://opendata.wra.gov.tw/datasets",
+        "即時水情與每日營運容量對接 ArcGIS 水庫點位；無蓄水率者標無法判讀",
+        "Realtime status + daily capacity joined to ArcGIS reservoir points; missing rate = cannot judge", err);
+
+    // 2 water rights: county aggregate snapshot (no personal data)
+    let mut n = 0usize; let mut err = None; let mut snap = String::new();
+    match fetch_cached(app, WATER_RIGHTS).await {
+        Ok((b, _, _)) => {
+            if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(&b) {
+                let mut agg: HashMap<String, (usize, f64)> = HashMap::new();
+                let months = ["january","february","march","april","may","june","july",
+                              "august","september","october","november","december"];
+                for r in &a {
+                    let c = norm_county(r["countyofchanneledwaterloation"].as_str().unwrap_or(""));
+                    let e = agg.entry(c).or_default(); e.0 += 1;
+                    for m in months {
+                        e.1 += fnum(&r[format!("quantityofchanneledwaterinmonth{m}")]).unwrap_or(0.0);
+                    }
+                    snap = format!("{}-{}", r["statisticsyear"].as_str().unwrap_or(""),
+                                   r["statisticsmonth"].as_str().unwrap_or(""));
+                }
+                for (zh, _en, lat, lon) in COUNTIES {
+                    if let Some((cnt, vol)) = agg.get(*zh) {
+                        pts.push(point(&format!("wr-{zh}"), "water_rights",
+                            &format!("{zh}水權彙總"), zh, "", Some(*lat), Some(*lon),
+                            Some(*cnt as f64), "件",
+                            format!("中央主管機關有效水權 {cnt} 件；年登記引用水量約 {:.2} 億m³（登記量非實際耗水；標記為縣市約略中心，非取水位置）", vol / 1e8),
+                            &snap, "水利署開放資料 中央主管機關有效水權（月快照）"));
+                        n += 1;
+                    }
+                }
+            }
+        }
+        Err(e) => err = Some(e),
+    }
+    src("water_rights","水權","Water rights", if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://wr.wra.gov.tw/",
+        "僅中央主管機關有效水權月快照縣市彙總，不含縣市核發、不呈現水權人個資",
+        "Central-authority valid rights monthly snapshot, county aggregate only; no holder data", err);
+
+    // 3 river + 4 groundwater: IoW realtime
+    for (cat, zh, en, url) in [
+        ("river","河川水位","River level", IOW_RIVER),
+        ("groundwater","地下水","Groundwater", IOW_GW),
+    ] {
+        let mut n = 0usize; let mut err = None;
+        match fetch_cached(app, url).await {
+            Ok((b, _, _)) => {
+                if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(&b) {
+                    for s in &a {
+                        let m = s["Measurements"].as_array().and_then(|x| x.first());
+                        pts.push(point(
+                            &format!("{cat}-{}", s["StationId"].as_str().unwrap_or("")),
+                            cat, s["Name"].as_str().unwrap_or(""),
+                            &norm_county(s["CountyName"].as_str().unwrap_or("")),
+                            s["TownName"].as_str().unwrap_or(""),
+                            s["Latitude"].as_f64(), s["Longtiude"].as_f64(),
+                            m.and_then(|m| m["Value"].as_f64()),
+                            m.and_then(|m| m["SIUnit"].as_str()).unwrap_or("m"),
+                            format!("{}；管理單位 {}", s["BasinName"].as_str().unwrap_or(""),
+                                    s["AdminName"].as_str().unwrap_or("")),
+                            m.and_then(|m| m["TimeStamp"].as_str()).unwrap_or(""),
+                            "水利署水資源物聯網 IoW"));
+                        n += 1;
+                    }
+                }
+            }
+            Err(e) => err = Some(e),
+        }
+        src(cat, zh, en, if n>0 {"live"} else {"cannot_judge"}, n,
+            "https://iot.wra.gov.tw/",
+            "IoW 免金鑰即時測站；無量測值標無法判讀，不代表安全",
+            "Keyless IoW realtime stations; missing value = cannot judge, not safe", err);
+    }
+
+    // 5-8 no keyless realtime feed found: official entry + cannot judge
+    for (cat, zh, en, url, nz, ne) in [
+        ("subsurface","伏流水","Subsurface flow","https://opendata.wra.gov.tw/datasets",
+         "未找到免金鑰即時/快照資料集，無法判讀；請至水利署開放資料平台查詢",
+         "No keyless realtime/snapshot dataset found; cannot judge — see WRA open data"),
+        ("effluent","放流水","Effluent","https://data.moenv.gov.tw/",
+         "環境部開放資料需 API 金鑰、IoW uswg 實測 401，無法判讀（不代表合格）",
+         "MOENV data needs an API key and IoW uswg returned 401; cannot judge (not compliant)"),
+        ("reclaimed","再生水","Reclaimed water","https://www.wra.gov.tw/",
+         "未找到免金鑰即時產水量資料集，無法判讀；請至水利署再生水資源整合服務平台",
+         "No keyless realtime production dataset found; cannot judge — see WRA reclaimed-water platform"),
+        ("desalination","海淡水","Desalination","https://www.wra.gov.tw/",
+         "未找到免金鑰即時產水量資料集，無法判讀；請至水利署/自來水公司公告",
+         "No keyless realtime production dataset found; cannot judge — see WRA / water utility notices"),
+    ] {
+        src(cat, zh, en, "cannot_judge", 0, url, nz, ne, None);
+    }
+    (pts, sources)
+}
+
+#[derive(Deserialize, Default)]
+struct PointsQ {
+    category: Option<String>, county: Option<String>, district: Option<String>,
+    q: Option<String>, limit: Option<usize>,
+}
+
+fn filter_points(pts: Vec<Value>, p: &PointsQ) -> Vec<Value> {
+    let q = p.q.clone().unwrap_or_default();
+    pts.into_iter().filter(|x| {
+        p.category.as_deref().map(|c| c.is_empty() || x["category"] == c).unwrap_or(true)
+        && p.county.as_deref().map(|c| c.is_empty() || x["county"] == c).unwrap_or(true)
+        && p.district.as_deref().map(|c| c.is_empty() || x["district"] == c).unwrap_or(true)
+        && (q.is_empty() || x["name"].as_str().unwrap_or("").contains(&q)
+            || x["county"].as_str().unwrap_or("").contains(&q)
+            || x["district"].as_str().unwrap_or("").contains(&q)
+            || x["detail"].as_str().unwrap_or("").contains(&q))
+    }).collect()
+}
+
+async fn touch(app: &App) { *app.last_activity.lock().unwrap() = Instant::now(); }
+
+async fn index(State(app): State<App>) -> Html<&'static str> { touch(&app).await; Html(INDEX) }
+async fn health(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    Json(json!({"status":"ok","service":"taiwan-water-hub","version":env!("CARGO_PKG_VERSION"),"time":now_epoch()}))
+}
+async fn api_sources(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (_pts, sources) = build_points(&app).await;
+    Json(json!({"sources":sources,"note":"cannot_judge means no keyless data; never means safe/normal/compliant"}))
+}
+async fn api_points(State(app): State<App>, Query(p): Query<PointsQ>) -> Json<Value> {
+    touch(&app).await;
+    let (pts, sources) = build_points(&app).await;
+    let total = pts.len();
+    let mut rows = filter_points(pts, &p);
+    let matched = rows.len();
+    rows.truncate(p.limit.unwrap_or(3000).min(5000));
+    let counties: Vec<&str> = COUNTIES.iter().map(|c| c.0).collect();
+    Json(json!({"total":total,"matched":matched,"returned":rows.len(),
+        "points":rows,"sources":sources,"counties":counties}))
+}
+async fn api_stats(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (pts, sources) = build_points(&app).await;
+    let mut by_cat: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut by_county: HashMap<String, usize> = HashMap::new();
+    for x in &pts {
+        let e = by_cat.entry(x["category"].as_str().unwrap_or("").into()).or_default();
+        e.0 += 1; if x["status"] == "ok" { e.1 += 1; }
+        *by_county.entry(x["county"].as_str().unwrap_or("").into()).or_default() += 1;
+    }
+    Json(json!({"total_points":pts.len(),
+        "by_category":by_cat.iter().map(|(k,(t,ok))| json!({"category":k,"total":t,"with_value":ok,"cannot_judge":t-ok})).collect::<Vec<_>>(),
+        "by_county":by_county,"sources":sources}))
+}
+async fn api_csv(State(app): State<App>, Query(p): Query<PointsQ>) -> Response {
+    touch(&app).await;
+    let (pts, _) = build_points(&app).await;
+    let rows = filter_points(pts, &p);
+    let mut out = String::from("\u{feff}category,name,county,district,lat,lon,value,unit,status,observed_at,source\n");
+    let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    for x in &rows {
+        out.push_str(&format!("{},{},{},{},{},{},{},{},{},{},{}\n",
+            esc(x["category"].as_str().unwrap_or("")), esc(x["name"].as_str().unwrap_or("")),
+            esc(x["county"].as_str().unwrap_or("")), esc(x["district"].as_str().unwrap_or("")),
+            x["lat"], x["lon"], x["value"], esc(x["unit"].as_str().unwrap_or("")),
+            esc(x["status"].as_str().unwrap_or("")), esc(x["observed_at"].as_str().unwrap_or("")),
+            esc(x["source"].as_str().unwrap_or(""))));
+    }
+    ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], out).into_response()
+}
+
+fn app_router(app: App) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/api/health", get(health))
+        .route("/api/sources", get(api_sources))
+        .route("/api/points", get(api_points))
+        .route("/api/stats", get(api_stats))
+        .route("/api/export.csv", get(api_csv))
+        .with_state(app)
+}
+
+#[tokio::main]
+async fn main() {
+    let app = App { cache: Arc::new(Mutex::new(HashMap::new())),
+                    last_activity: Arc::new(Mutex::new(Instant::now())) };
+    let last = app.last_activity.clone();
+    let router = app_router(app);
+
+    // systemd socket activation (fd 3) or direct bind 127.0.0.1:8936
+    let listener = if std::env::var("LISTEN_FDS").map(|v| v != "0").unwrap_or(false) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::FromRawFd;
+            let std_listener = unsafe { std::net::TcpListener::from_raw_fd(3) };
+            if let Err(e) = std_listener.set_nonblocking(true) {
+                eprintln!("error: socket-activation listener: {e}"); std::process::exit(1);
+            }
+            match tokio::net::TcpListener::from_std(std_listener) {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: socket-activation listener: {e}"); std::process::exit(1); }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8936);
+            match tokio::net::TcpListener::bind(std::env::var("BIND_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}"))).await {
+                Ok(v) => v,
+                Err(e) => { eprintln!("error: cannot bind: {e} (address already in use or invalid; set PORT or BIND_ADDR to a free address)"); std::process::exit(1); }
+            }
+        }
+    } else {
+        let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8936);
+        match tokio::net::TcpListener::bind(std::env::var("BIND_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}"))).await {
+            Ok(v) => v,
+            Err(e) => { eprintln!("error: cannot bind: {e} (address already in use or invalid; set PORT or BIND_ADDR to a free address)"); std::process::exit(1); }
+        }
+    };
+    eprintln!("taiwan-water-hub listening on {:?}", listener.local_addr());
+
+    let idle_secs: u64 = std::env::var("IDLE_TIMEOUT_SECS").ok()
+        .and_then(|s| s.parse().ok()).unwrap_or(0);
+    if idle_secs > 0 {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                if last.lock().unwrap().elapsed() > Duration::from_secs(idle_secs) {
+                    eprintln!("idle timeout {idle_secs}s reached; exiting for socket activation");
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+    if let Err(e) = axum::serve(listener, router).await {
+        eprintln!("error: server failed: {e}"); std::process::exit(1);
+    }
+    let _ = StatusCode::OK;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn norm_county_strips_province() {
+        assert_eq!(norm_county("臺灣省宜蘭縣"), "宜蘭縣");
+        assert_eq!(norm_county("福建省金門縣"), "金門縣");
+        assert_eq!(norm_county("台北市"), "臺北市");
+    }
+    #[test]
+    fn point_without_value_is_cannot_judge() {
+        let p = point("x","effluent","n","臺北市","",None,None,None,"","d".into(),"","s");
+        assert_eq!(p["status"], "cannot_judge");
+        let p2 = point("x","river","n","臺北市","",Some(25.0),Some(121.0),Some(1.2),"m","d".into(),"","s");
+        assert_eq!(p2["status"], "ok");
+    }
+    #[test]
+    fn filter_by_category_county_keyword() {
+        let pts = vec![
+            point("1","river","甲站","桃園市","中壢區",Some(24.0),Some(121.0),Some(1.0),"m","".into(),"","s"),
+            point("2","groundwater","乙井","桃園市","大溪區",Some(24.0),Some(121.0),Some(2.0),"m","".into(),"","s"),
+        ];
+        let q = PointsQ { category: Some("river".into()), county: Some("桃園市".into()),
+                          district: None, q: Some("甲".into()), limit: None };
+        assert_eq!(filter_points(pts, &q).len(), 1);
+    }
+    #[test]
+    fn counties_cover_22() { assert_eq!(COUNTIES.len(), 22); }
+}

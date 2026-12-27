@@ -1,0 +1,15 @@
+[Unit]
+Description=Taiwan Water Hub unified water GIS (Rust axum)
+After=network.target
+
+[Service]
+Environment=MIMALLOC_ARENA_EAGER_COMMIT=0 MIMALLOC_PURGE_DELAY=0
+Environment=IDLE_TIMEOUT_SECS=600
+EnvironmentFile=-/home/thoroughbred78/.config/taiwan-open/water-hub.env
+ExecStart=/home/thoroughbred78/projects/taiwan-water-hub/target/release/taiwan-water-hub
+WorkingDirectory=/home/thoroughbred78/projects/taiwan-water-hub
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taiwan Water Hub — 台灣統一水資源 GIS 圖台</title>
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+body{font-family:system-ui,"Noto Sans TC",sans-serif;margin:0;color:#123}
+header{background:#075985;color:#fff;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{font-size:18px;margin:0} header .sub{font-size:12px;opacity:.9}
+button,select,input{padding:6px 8px;border:1px solid #94a3b8;border-radius:6px}
+#bar{display:flex;gap:8px;flex-wrap:wrap;padding:10px 16px;background:#e0f2fe}
+#wrap{display:flex;height:calc(100vh - 150px)} #map{flex:2;min-height:380px}
+#side{flex:1;overflow:auto;padding:10px;min-width:280px}
+.card{border:1px solid #cbd5e1;border-radius:8px;padding:8px;margin:6px 0;cursor:pointer}
+.card:hover{background:#f0f9ff}.badge{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;color:#fff}
+.live{background:#0284c7}.snapshot{background:#7c3aed}.cannot_judge{background:#64748b}.ok{background:#059669}
+small{color:#475569} .warn{background:#fef9c3;padding:8px 16px;font-size:13px}
+</style>
+</head>
+<body>
+<header><h1 id="t-title">台灣統一水資源 GIS 圖台</h1><span class="sub">Taiwan Water Hub · HHHuang · MIT · 127.0.0.1:8936</span>
+<button id="lang">EN</button></header>
+<div class="warn" id="t-warn">無法判讀 ≠ 安全/正常/合格：伏流、放流水、再生水、海淡水未找到免金鑰即時資料，僅提供官方入口。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署等機關公告為準。</div>
+<div id="bar">
+<input id="q" placeholder="關鍵字 keyword" size="18">
+<select id="cat"><option value="">全部類別 All</option></select>
+<select id="county"><option value="">全部縣市 County</option></select>
+<select id="district"><option value="">全部區 District</option></select>
+<button id="go">搜尋 Search</button><button id="csv">CSV</button>
+<span id="stat"></span>
+</div>
+<div id="wrap"><div id="map"></div><div id="side"><div id="sources"></div><div id="list"></div></div></div>
+<script>
+const CATS=[["reservoir","水庫蓄水","Reservoir"],["water_rights","水權","Water rights"],
+["river","河川水位","River level"],["groundwater","地下水","Groundwater"],
+["subsurface","伏流水","Subsurface flow"],["effluent","放流水","Effluent"],
+["reclaimed","再生水","Reclaimed water"],["desalination","海淡水","Desalination"]];
+const COLORS={reservoir:"#0284c7",water_rights:"#7c3aed",river:"#059669",groundwater:"#d97706"};
+let lang=localStorage.getItem("water-hub-lang")||"zh", points=[], sources=[];
+const $=id=>document.getElementById(id);
+CATS.forEach(([v,zh,en])=>{const o=document.createElement("option");o.value=v;o.textContent=zh+" "+en;$("cat").appendChild(o);});
+const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/liberty",center:[120.9,23.7],zoom:7});
+map.addControl(new maplibregl.NavigationControl());
+let markers=[];
+function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function catName(c){const x=CATS.find(a=>a[0]===c);return x?(lang==="zh"?x[1]:x[2]):c;}
+function render(){
+  markers.forEach(m=>m.remove());markers=[];
+  const rows=points.filter(p=>p.lat&&p.lon).slice(0,800);
+  rows.forEach(p=>{
+    const el=document.createElement("div");
+    el.style.cssText=`width:12px;height:12px;border-radius:50%;border:2px solid #fff;cursor:pointer;background:${p.status==="ok"?(COLORS[p.category]||"#0284c7"):"#94a3b8"}`;
+    el.title=p.name;
+    const mk=new maplibregl.Marker({element:el}).setLngLat([p.lon,p.lat])
+      .setPopup(new maplibregl.Popup().setHTML(`<b>${esc(p.name)}</b><br>${esc(catName(p.category))} · ${esc(p.county)} ${esc(p.district)}<br>${p.value??(lang==="zh"?"無法判讀":"Cannot judge")} ${esc(p.unit)}<br><small>${esc(p.detail)}<br>${esc(p.observed_at)} · ${esc(p.source)}</small>`))
+      .addTo(map);
+    markers.push(mk);
+  });
+  $("list").innerHTML=points.slice(0,300).map((p,i)=>
+    `<div class="card" data-i="${i}"><span class="badge ${p.status==="ok"?"ok":"cannot_judge"}">${esc(catName(p.category))}</span>
+     <b>${esc(p.name)}</b> ${esc(p.county)} ${esc(p.district)}<br>
+     ${p.value??(lang==="zh"?"無法判讀":"Cannot judge")} ${esc(p.unit)} <small>${esc(p.observed_at)}</small><br>
+     <small>${esc(p.detail)}</small></div>`).join("")||"<p>No results / 無結果</p>";
+  document.querySelectorAll(".card[data-i]").forEach(el=>el.onclick=()=>{
+    const p=points[+el.dataset.i]; if(p.lat&&p.lon){map.flyTo({center:[p.lon,p.lat],zoom:12});}
+  });
+  $("sources").innerHTML="<h3>"+(lang==="zh"?"八類資料源":"Eight sources")+"</h3>"+sources.map(s=>
+    `<div class="card"><span class="badge ${s.status}">${s.status}</span> <b>${esc(lang==="zh"?s.name_zh:s.name_en)}</b>
+     (${s.count})<br><small>${esc(lang==="zh"?s.note_zh:s.note_en)}</small><br>
+     <a href="${esc(s.official_url)}" target="_blank" rel="noopener">${esc(s.official_url)}</a></div>`).join("");
+}
+async function load(){
+  const params=new URLSearchParams({q:$("q").value,category:$("cat").value,county:$("county").value,district:$("district").value,limit:"3000"});
+  $("stat").textContent="Loading…";
+  const r=await fetch("/api/points?"+params); const d=await r.json();
+  points=d.points; sources=d.sources;
+  if($("county").options.length===1){d.counties.forEach(c=>{const o=document.createElement("option");o.value=c;o.textContent=c;$("county").appendChild(o);});}
+  const ds=[...new Set(points.map(p=>p.district).filter(Boolean))].sort();
+  const cur=$("district").value;
+  $("district").innerHTML='<option value="">全部區 District</option>'+ds.map(x=>`<option ${x===cur?"selected":""}>${esc(x)}</option>`).join("");
+  $("stat").textContent=`${d.matched} / ${d.total} points`;
+  render();
+}
+$("go").onclick=load; $("q").onkeydown=e=>{if(e.key==="Enter")load();};
+["cat","county","district"].forEach(id=>$(id).onchange=load);
+$("csv").onclick=()=>{const p=new URLSearchParams({q:$("q").value,category:$("cat").value,county:$("county").value,district:$("district").value});location.href="/api/export.csv?"+p;};
+$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);
+  $("lang").textContent=lang==="zh"?"EN":"繁中";
+  $("t-title").textContent=lang==="zh"?"台灣統一水資源 GIS 圖台":"Taiwan Water Hub — Unified Water GIS";
+  $("t-warn").textContent=lang==="zh"?"無法判讀 ≠ 安全/正常/合格：伏流、放流水、再生水、海淡水未找到免金鑰即時資料，僅提供官方入口。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署等機關公告為準。":"Cannot judge ≠ safe/normal/compliant: no keyless realtime data found for subsurface flow, effluent, reclaimed water or desalination — official links only. Water rights are county-aggregate snapshots; markers are not withdrawal locations. Unofficial tool; official notices prevail.";
+  render();};
+if(lang==="en")$("lang").click();
+load();
+</script>
+</body>
+</html>
