@@ -1,8 +1,9 @@
 // Taiwan Water Hub — unified water-resources GIS / 台灣統一水資源 GIS 圖台
 // Creator: HHHuang. License: MIT.
 //
-// Eight categories: reservoir storage, water rights, river level,
-// groundwater, subsurface flow, effluent, reclaimed water, desalination.
+// Nine categories: reservoir storage, water rights, river level,
+// groundwater, subsurface flow, effluent, reclaimed water, desalination,
+// sewer (public wastewater treatment plants).
 // Live keyless sources probed 2026-12-27 (curl):
 //   - WRA open data reservoir status + daily operations (opendata.wra.gov.tw
 //     api/v2) HTTP 200; ArcGIS GIC_WMS layer 86 reservoir points HTTP 200.
@@ -21,6 +22,20 @@
 //     (list/search only, never fabricated points). WRA open-data
 //     landing https://www.wra.gov.tw/cl.aspx?n=4027 links
 //     opendata.wra.gov.tw + data.gov.tw (probed HTTP 200).
+//   - v1.2.0 (2026-12-27): NLMA sewer cloud scloud.nlma.gov.tw/web
+//     (public wastewater treatment plant smart-management platform)
+//     probed live keyless/no-login: GET /api/StatisticsWeb (latest
+//     month: 85 plants, 368 x10k t/day treated, 429 x10k receiver
+//     households, ROC 115/11), list_nos monthly series, list_ghgi
+//     GHG inventory, POST SewageInfoWeb/list (85 plants city/name/
+//     guide) and detail (address, lon/lat, design CMD, process).
+//     The public pages set a CSRF cookie (epoch millis) mirrored in
+//     X-CSRFToken; login/reCAPTCHA is only for member functions and
+//     is never used. Plant detail coordinates/CMD are a dated
+//     snapshot (85 detail calls once, not per request); the roster
+//     and national statistics are fetched live with cache. County
+//     sewer coverage rate is NOT in the public API (national receiver
+//     households only): shown cannot-judge, never derived.
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -59,6 +74,12 @@ const STA_EFFLUENT: &str = "https://sta.colife.org.tw/STA_WaterResource_v2/v1.0/
 // Desalination plants annual snapshot (data.gov.tw 139023 / Twinkle Hub
 // tw/139023 catalogue -> WRA opendata JSON; no coordinates in dataset)
 const DESAL: &str = "https://opendata.wra.gov.tw/api/v2/b3c70ebc-53b6-495e-8df2-540316cb3bac?format=JSON&size=100000";
+const SEWER_STATS: &str = "https://scloud.nlma.gov.tw/api/StatisticsWeb";
+const SEWER_NOS: &str = "https://scloud.nlma.gov.tw/api/StatisticsWeb/list_nos";
+const SEWER_GHGI: &str = "https://scloud.nlma.gov.tw/api/StatisticsWeb/list_ghgi?year=";
+const SEWER_LIST: &str = "https://scloud.nlma.gov.tw/api/SewageInfoWeb/list";
+const SEWER_SNAPSHOT: &str = include_str!("sewer_snapshot.json");
+const SEWER_SNAPSHOT_DATE: &str = "2026-12-27";
 const CACHE_TTL_SECS: u64 = 600;
 
 fn now_epoch() -> i64 {
@@ -98,7 +119,7 @@ struct App {
 
 async fn curl_text(url: &str) -> Result<String, String> {
     let out = tokio::process::Command::new("curl")
-        .args(["-sS", "-m", "40", "-A", "taiwan-water-hub/1.1 (open source; contact via GitHub)", url])
+        .args(["-sS", "-m", "40", "-A", "taiwan-water-hub/1.2 (open source; contact via GitHub)", url])
         .output().await.map_err(|e| format!("curl spawn failed: {e}"))?;
     if out.stdout.is_empty() {
         return Err(format!("upstream empty response (curl exit {:?})", out.status.code()));
@@ -123,6 +144,52 @@ async fn fetch_cached(app: &App, url: &str) -> Result<(String, bool, u64), Strin
         Err(e) => {
             let c = app.cache.lock().unwrap();
             if let Some((t, body)) = c.get(url) {
+                return Ok((body.clone(), true, t.elapsed().as_secs()));
+            }
+            Err(e)
+        }
+    }
+}
+
+/// NLMA sewer-cloud public API: the public web pages set a CSRF cookie
+/// (epoch millis) and mirror it in X-CSRFToken (webApi-custom.js).
+/// No login, no reCAPTCHA (member-only), no key.
+async fn curl_sewer(url: &str, form: Option<&str>) -> Result<String, String> {
+    let tok = (now_epoch() * 1000).to_string();
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args(["-sS", "-m", "40",
+        "-A", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "-H", "Referer: https://scloud.nlma.gov.tw/web/Intro/Info",
+        "-H", &format!("X-CSRFToken: {tok}"),
+        "-H", &format!("Cookie: __RequestVerificationToken={tok}"),
+        "-H", "X-Requested-With: XMLHttpRequest"]);
+    if let Some(body) = form { cmd.args(["-X", "POST", "--data", body]); }
+    let out = cmd.arg(url).output().await
+        .map_err(|e| format!("curl spawn failed: {e}"))?;
+    if out.stdout.is_empty() {
+        return Err(format!("upstream empty response (curl exit {:?})", out.status.code()));
+    }
+    String::from_utf8(out.stdout).map_err(|e| format!("upstream not utf8: {e}"))
+}
+
+async fn fetch_cached_sewer(app: &App, url: &str, form: Option<&str>)
+    -> Result<(String, bool, u64), String> {
+    let key = format!("sewer:{url}:{}", form.unwrap_or(""));
+    {
+        let c = app.cache.lock().unwrap();
+        if let Some((t, body)) = c.get(&key) {
+            let age = t.elapsed().as_secs();
+            if age < CACHE_TTL_SECS { return Ok((body.clone(), false, age)); }
+        }
+    }
+    match curl_sewer(url, form).await {
+        Ok(body) => {
+            app.cache.lock().unwrap().insert(key, (Instant::now(), body.clone()));
+            Ok((body, false, 0))
+        }
+        Err(e) => {
+            let c = app.cache.lock().unwrap();
+            if let Some((t, body)) = c.get(&key) {
                 return Ok((body.clone(), true, t.elapsed().as_secs()));
             }
             Err(e)
@@ -194,6 +261,92 @@ fn parse_desal(body: &str) -> (Vec<Value>, String) {
             "水利署開放資料 現有海水淡化廠概況（data.gov.tw 139023 年報）"));
     }
     (out, latest)
+}
+
+fn fmt_num(v: &Value) -> String {
+    match v.as_f64() {
+        Some(f) if f.fract() == 0.0 => format!("{}", f as i64),
+        Some(f) => format!("{f}"),
+        None => v.to_string(),
+    }
+}
+fn snum(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().replace(',', "").parse().ok()))
+}
+
+/// National sewer statistics (StatisticsWeb): values are strings in
+/// 10k units as labelled by the official page; keep units explicit.
+fn parse_sewer_stats(body: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    if v["STASewageCount"].is_null() { return None; }
+    Some(json!({
+        "roc_year": v["Year"], "month": v["Month"],
+        "plant_count": snum(&v["STASewageCount"]),
+        "treated_10k_t_per_day": snum(&v["STATotalTreatedVolume"]),
+        "receiver_10k_households": snum(&v["STAReceiver"]),
+        "power_10k_kwh_per_month": snum(&v["STAPowerUse"]),
+        "bod_t_per_month": snum(&v["STABOD"]),
+        "cod_t_per_month": snum(&v["STACOD"]),
+        "ss_t_per_month": snum(&v["STASS"]),
+        "tan_t_per_month": snum(&v["STATAN"]),
+        "ghg_roc_year": v["GHGIYear"],
+        "ghg_10k_tco2e_per_year": snum(&v["STATotalEmissions"]),
+        "ghg_kgco2e_per_m3": snum(&v["STACEtWwt"]),
+    }))
+}
+
+/// Sewer plant points: live roster (SewageInfoWeb/list) joined by name
+/// to the dated detail snapshot (coordinates/design CMD/process).
+/// Without a live roster the snapshot roster is used and labelled.
+/// A plant missing from the snapshot gets no coordinates (never
+/// fabricated) and cannot-judge status if it has no design CMD.
+fn parse_sewer(list_body: Option<&str>) -> (Vec<Value>, bool) {
+    let snap: Vec<Value> = serde_json::from_str(SEWER_SNAPSHOT).unwrap_or_default();
+    let by_name: HashMap<&str, &Value> = snap.iter()
+        .filter_map(|r| r["name"].as_str().map(|n| (n, r))).collect();
+    let mut roster: Vec<(String, String, bool)> = Vec::new();
+    let mut live = false;
+    if let Some(b) = list_body {
+        if let Ok(v) = serde_json::from_str::<Value>(b) {
+            if let Some(rows) = v["data"].as_array() {
+                for r in rows {
+                    if let (Some(c), Some(n)) = (r[0].as_str(), r[1].as_str()) {
+                        roster.push((c.into(), n.into(), r[2].as_str() == Some("True")));
+                    }
+                }
+                live = !roster.is_empty();
+            }
+        }
+    }
+    if roster.is_empty() {
+        roster = snap.iter().filter_map(|r| Some((
+            r["county"].as_str()?.into(), r["name"].as_str()?.into(),
+            r["guide"].as_bool().unwrap_or(false)))).collect();
+    }
+    let mut out = Vec::new();
+    for (county, name, guide) in &roster {
+        let d = by_name.get(name.as_str());
+        let get = |k: &str| d.and_then(|r| r[k].as_str()).unwrap_or("");
+        let cmd = d.and_then(|r| snum(&r["cmd"]));
+        // one official detail (Hemei) swaps lat/lon fields; normalize
+        let (mut lat, mut lon) = (d.and_then(|r| snum(&r["lat"])),
+                                  d.and_then(|r| snum(&r["lon"])));
+        let swapped = matches!((lat, lon), (Some(a), Some(b)) if a > 90.0 && b < 90.0);
+        if swapped { std::mem::swap(&mut lat, &mut lon); }
+        out.push(point(
+            &format!("sewer-{}", d.and_then(|r| r["id"].as_str()).unwrap_or(name)),
+            "sewer", name, &norm_county(county), get("district"),
+            lat, lon,
+            cmd, "CMD",
+            format!("公共污水處理廠；地址 {}；生物處理程序 {}；環境教育導覽 {}；值為（全期）設計平均水量 CMD，非實際處理量/放流水質；座標與設計值為 {} 快照，清單與全國統計即時取得；縣市普及率官方公開 API 未提供，無法判讀",
+                if get("address").is_empty() { "未提供" } else { get("address") },
+                if get("process").is_empty() { "未提供" } else { get("process") },
+                if *guide { "有" } else { "無/未標示" },
+                SEWER_SNAPSHOT_DATE) + if swapped { "；官方經緯度欄位互換，已正規化" } else { "" },
+            SEWER_SNAPSHOT_DATE,
+            "國土管理署公共污水處理廠智慧管理雲平台 scloud.nlma.gov.tw"));
+    }
+    (out, live)
 }
 
 async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
@@ -365,7 +518,38 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
         &format!("水利署開放資料年報最新 {dyear} 年設計出水量（經 Twinkle Hub 目錄 tw/139023 溯源至 data.gov.tw/WRA JSON）；非即時產水、資料集無座標與單位，僅清單搜尋、不假造點位"),
         &format!("WRA annual snapshot, latest year {dyear} designed capacity (traced via Twinkle Hub tw/139023 to data.gov.tw/WRA JSON); not realtime production; no coordinates/unit in dataset, list/search only"), err);
 
-    // 7-8 no keyless feed found: official entry + cannot judge.
+    // 7 sewer: NLMA sewer cloud live roster + national stats, detail snapshot
+    let (sewer_list, sewer_stats) = tokio::join!(
+        fetch_cached_sewer(app, SEWER_LIST,
+            Some("draw=1&start=0&length=200&City=&SewageID=")),
+        fetch_cached_sewer(app, SEWER_STATS, None));
+    let (rows, sewer_live) = parse_sewer(
+        sewer_list.as_ref().ok().map(|(b, _, _)| b.as_str()));
+    let n = rows.len(); pts.extend(rows);
+    let stats = sewer_stats.as_ref().ok()
+        .and_then(|(b, _, _)| parse_sewer_stats(b));
+    let err = sewer_list.as_ref().err().cloned();
+    let (note_zh, note_en) = match &stats {
+        Some(st) => (
+            format!("國土署下水道雲端免登入公開資料：全國 {} 座公共污水處理廠（民國{}年{}月）、每日平均處理 {} 萬公噸、用戶接管 {} 萬戶、用電 {} 萬度/月；廠清單即時、座標/設計 CMD 為 {} 快照；縣市污水下水道普及率公開 API 未提供，無法判讀（接管戶數為全國值，勿推算縣市普及率）；登入/驗證碼僅會員功能，未使用",
+                fmt_num(&st["plant_count"]), st["roc_year"].as_str().unwrap_or(""),
+                st["month"].as_str().unwrap_or(""), fmt_num(&st["treated_10k_t_per_day"]),
+                fmt_num(&st["receiver_10k_households"]), fmt_num(&st["power_10k_kwh_per_month"]),
+                SEWER_SNAPSHOT_DATE),
+            format!("NLMA sewer cloud, keyless public data: {} public wastewater plants (ROC {}-{}), {} x10k t/day treated, {} x10k receiver households, {} x10k kWh/month; roster live, coordinates/design CMD snapshot {}; county sewer coverage rate is not in the public API = cannot judge (receiver households are national only, do not derive county rates); login/captcha is member-only and unused",
+                fmt_num(&st["plant_count"]), st["roc_year"].as_str().unwrap_or(""),
+                st["month"].as_str().unwrap_or(""), fmt_num(&st["treated_10k_t_per_day"]),
+                fmt_num(&st["receiver_10k_households"]), fmt_num(&st["power_10k_kwh_per_month"]),
+                SEWER_SNAPSHOT_DATE)),
+        None => (
+            format!("國土署下水道雲端廠清單/全國統計暫時無法取得，顯示 {} 座標/設計 CMD 快照；縣市普及率公開 API 未提供，無法判讀", SEWER_SNAPSHOT_DATE),
+            format!("NLMA sewer cloud roster/statistics temporarily unavailable; showing {} coordinates/design CMD snapshot; county coverage rate not in public API = cannot judge", SEWER_SNAPSHOT_DATE)),
+    };
+    src("sewer","下水道（公共污水處理廠）","Sewer (public wastewater plants)",
+        if sewer_live {"live"} else if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://scloud.nlma.gov.tw/web", &note_zh, &note_en, err);
+
+    // 8-9 no keyless feed found: official entry + cannot judge.
     // WRA open-data landing cl.aspx?n=4027 links opendata.wra.gov.tw.
     for (cat, zh, en, url, nz, ne) in [
         ("subsurface","伏流水","Subsurface flow","https://www.wra.gov.tw/cl.aspx?n=4027",
@@ -453,6 +637,36 @@ async fn api_csv(State(app): State<App>, Query(p): Query<PointsQ>) -> Response {
     ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], out).into_response()
 }
 
+async fn api_sewer(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let stats_body = fetch_cached_sewer(&app, SEWER_STATS, None).await;
+    let stats = stats_body.as_ref().ok().and_then(|(b, _, _)| parse_sewer_stats(b));
+    // list_nos year parameter is Gregorian; derive from ROC year + 1911
+    let greg = stats.as_ref().and_then(|s| s["roc_year"].as_str())
+        .and_then(|y| y.parse::<i64>().ok()).map(|y| y + 1911).unwrap_or(2026);
+    let nos_url = format!("{SEWER_NOS}?year={greg}");
+    let (nos, ghgi) = tokio::join!(
+        fetch_cached_sewer(&app, &nos_url, None),
+        fetch_cached_sewer(&app, SEWER_GHGI, None));
+    let monthly: Value = nos.ok().and_then(|(b, _, _)| serde_json::from_str(&b).ok())
+        .unwrap_or_else(|| json!([]));
+    let ghg: Value = ghgi.ok().and_then(|(b, _, _)| serde_json::from_str(&b).ok())
+        .unwrap_or_else(|| json!([]));
+    Json(json!({
+        "source": "NLMA sewer cloud https://scloud.nlma.gov.tw/web (keyless public API, probed 2026-12-27)",
+        "national_latest": stats,
+        "monthly_year_gregorian": greg,
+        "monthly": monthly,
+        "ghg_inventory": ghg,
+        "county_coverage_rate": {"status":"cannot_judge",
+            "note_zh":"縣市公共污水下水道普及率未在下水道雲端公開 API 提供（僅全國接管戶數），無法判讀，勿以全國值推算縣市；請查國土管理署下水道統計",
+            "note_en":"County public-sewer coverage rate is not in the sewer-cloud public API (national receiver households only): cannot judge; do not derive county rates from the national figure",
+            "official_url":"https://scloud.nlma.gov.tw/web/statistics/nos"},
+        "plants": "GET /api/points?category=sewer (live roster + 2026-12-27 coordinates/design CMD snapshot)",
+        "limits": "Design CMD is not actual flow or effluent quality. Login/reCAPTCHA member functions are not used.",
+    }))
+}
+
 fn app_router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
@@ -460,6 +674,7 @@ fn app_router(app: App) -> Router {
         .route("/api/sources", get(api_sources))
         .route("/api/points", get(api_points))
         .route("/api/stats", get(api_stats))
+        .route("/api/sewer", get(api_sewer))
         .route("/api/export.csv", get(api_csv))
         .with_state(app)
 }
@@ -563,6 +778,37 @@ mod tests {
         assert_eq!(rows[0]["lat"], 23.960999);
         assert_eq!(rows[0]["county"], "");
         assert_eq!(parse_effluent("not json").len(), 0);
+    }
+    #[test]
+    fn parse_sewer_stats_fixture() {
+        let body = r#"{"STASewageCount":"85","STATotalTreatedVolume":"368",
+          "STAReceiver":"429","STAPowerUse":"2,906","STABOD":"7,982",
+          "STACOD":"14,480","STASS":"7,719","STATAN":"1,459",
+          "STATotalEmissions":"31","STACEtWwt":"0.228","Year":"115",
+          "Month":"11","GHGIYear":"114"}"#;
+        let st = parse_sewer_stats(body).unwrap();
+        assert_eq!(st["plant_count"], 85.0);
+        assert_eq!(st["receiver_10k_households"], 429.0);
+        assert_eq!(st["power_10k_kwh_per_month"], 2906.0);
+        assert!(parse_sewer_stats("{}").is_none());
+    }
+    #[test]
+    fn sewer_snapshot_85_plants_with_coords() {
+        let (rows, live) = parse_sewer(None);
+        assert!(!live);
+        assert_eq!(rows.len(), 85);
+        for r in &rows {
+            assert_eq!(r["category"], "sewer");
+            let (lat, lon) = (r["lat"].as_f64().unwrap(), r["lon"].as_f64().unwrap());
+            assert!((21.0..27.0).contains(&lat) && (118.0..123.0).contains(&lon),
+                "{} coords out of Taiwan bbox", r["name"]);
+            assert!(!r["county"].as_str().unwrap().is_empty());
+        }
+        // live roster join: unknown plant gets no fabricated coords
+        let list = r#"{"totalCount":1,"data":[["臺北市","不存在的廠","False","x"]]}"#;
+        let (rows, live) = parse_sewer(Some(list));
+        assert!(live && rows.len() == 1);
+        assert!(rows[0]["lat"].is_null() && rows[0]["status"] == "cannot_judge");
     }
     #[test]
     fn parse_desal_latest_year_no_coords() {
