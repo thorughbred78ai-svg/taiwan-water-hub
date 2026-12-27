@@ -36,6 +36,11 @@ h3{margin:10px 0 4px} .group{margin-top:12px}
 <span id="stat"></span>
 </div>
 <div id="ogcbar" style="padding:6px 16px;background:#f0f9ff;font-size:13px">OGC: <a href="/ogc" target="_blank" rel="noopener">OGC API Features</a> · <a href="/ogc/collections" target="_blank" rel="noopener">Collections</a> · <a href="/wfs?service=WFS&version=2.0.0&request=GetCapabilities" target="_blank" rel="noopener">WFS 2.0</a> · <a href="/wms?service=WMS&version=1.3.0&request=GetCapabilities" target="_blank" rel="noopener">WMS 1.3</a></div>
+<div id="tspanel" style="padding:8px 16px;background:#ecfeff;border-top:1px solid #a5f3fc">
+<b id="ts-title"></b>
+<select id="ts-cat"></select><input id="ts-id" size="22"><select id="ts-metric"></select>
+<button id="ts-go"></button><span id="ts-stat"></span>
+<div id="ts-chart"></div><small id="ts-note"></small></div>
 <div id="wrap"><div id="map"></div><div id="side">
 <div id="stats"></div><div id="sources"></div><div id="list"></div>
 </div></div>
@@ -61,7 +66,7 @@ zh:{title:"台灣統一水資源 GIS 圖台",allCat:"全部類別",allCounty:"�
  live:"即時",snapshot:"快照",cannot_judge:"無法判讀",ok:"有值",
  showing:(m,c)=>`地圖標記 ${m}、清單卡片 ${c}（每類均有代表）`,
  matched:(a,b)=>`符合 ${a} / 總計 ${b} 點`,group:(shown,total)=>`顯示 ${shown} / 符合 ${total}`,
- noResults:"無結果",
+ noResults:"無結果",tsTitle:"時間序列",tsLoad:"載入歷線",tsId:"id / 名稱（如 res-10204、all、national、桃園市）",tsCannot:"歷史無法判讀",
  warn:"無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡水為年報設計出水量、海水淡化廠為年報實際造水量，兩者無座標僅清單搜尋、勿混加。下水道為國土署雲端公共污水處理廠（清單/全國接管統計即時，座標/設計 CMD 為快照；縣市普及率無法判讀）。水資源利用：工業用水（2020 區域彙總，縣市拆分無法判讀）、生活用水（2020 縣市彙總，2 個縣市代碼上游重複者無法判讀）、自來水（2025 縣市每人每日用水量，供水普及率無法判讀）、河川流量（現存測站位置，即時流量無法判讀）、自來水廠（台水淨水場清單＋即時水質 48 廠，feed 無時間戳）。彙總標記為約略中心，非取水/工廠位置。非官方工具，正式資訊以水利署、國土管理署、台灣自來水公司等機關公告為準。"},
 en:{title:"Taiwan Water Hub — Unified Water GIS",allCat:"All categories",allCounty:"All counties",
  allDistrict:"All districts",search:"Search",keyword:"Keyword",cannot:"Cannot judge",
@@ -69,7 +74,7 @@ en:{title:"Taiwan Water Hub — Unified Water GIS",allCat:"All categories",allCo
  live:"Live",snapshot:"Snapshot",cannot_judge:"Cannot judge",ok:"With value",
  showing:(m,c)=>`${m} map markers, ${c} list cards (every category represented)`,
  matched:(a,b)=>`${a} matched / ${b} total points`,group:(shown,total)=>`showing ${shown} of ${total} matched`,
- noResults:"No results",
+ noResults:"No results",tsTitle:"Time series",tsLoad:"Load series",tsId:"id / name (e.g. res-10204, all, national, Taoyuan)",tsCannot:"History cannot be judged",
  warn:"Cannot judge ≠ safe/normal/compliant: no keyless data found for subsurface flow or reclaimed water — WRA open-data links only. Effluent shows latest wastewater-discharge sensor values (freshness varies; volume is not quality compliance). Desalination is annual designed capacity and desalination plants are annual actual production; both have no coordinates (list/search only) and must not be summed. Sewer shows NLMA public wastewater plants (live roster/national statistics; coordinates/design CMD snapshot; county coverage cannot be judged). Water use: industrial water (2020 regional aggregates; county breakdown cannot be judged), domestic water (2020 county aggregates; two duplicated upstream county codes cannot be judged), tap water (2025 per-capita daily use by county; supply coverage cannot be judged), river flow (existing station locations; realtime flow cannot be judged), tap-water plants (Taiwan Water Corp plant list plus realtime quality for 48 plants; the feed has no timestamp). Aggregate markers are approximate centres, not withdrawal or factory locations. Proper nouns (plant/station names) stay in Chinese. Unofficial tool; official notices prevail."}};
 let lang=localStorage.getItem("water-hub-lang")||"zh";
 let points=[],sources=[],byCat=[],counties=[],countiesEn=[],matched=0,total=0;
@@ -131,6 +136,12 @@ function render(){
   $("list").innerHTML=html||`<p>${t().noResults}</p>`;
   document.querySelectorAll(".card[data-i]").forEach(el=>el.onclick=()=>{
     const p=points[+el.dataset.i]; if(p.lat&&p.lon){map.flyTo({center:[p.lon,p.lat],zoom:12});}
+    if(TS_CATS.some(a=>a[0]===p.category)){
+      $("ts-cat").value=p.category; tsMetrics();
+      $("ts-id").value=(p.category==="reservoir"||p.category==="effluent")?p.id
+        :(p.category==="sewer"?"national":(p.county||p.name));
+      loadTs();
+    }
   });
   // Statistics for every category (including zero-point ones)
   $("stats").innerHTML="<h3>"+t().stats+"</h3>"+CATS.map(([cat])=>{
@@ -185,8 +196,54 @@ async function load(){
 $("go").onclick=load; $("q").onkeydown=e=>{if(e.key==="Enter")load();};
 ["cat","county","district"].forEach(id=>$(id).onchange=load);
 $("csv").onclick=()=>{const p=new URLSearchParams({q:$("q").value,category:$("cat").value,county:$("county").value,district:$("district").value});location.href="/api/export.csv?"+p;};
-$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);relabel();render();};
-relabel();
+$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);relabel();tsRelabel();render();};
+
+const TS_CATS=[["reservoir",["storage_pct","water_level","effective_storage","inflow","outflow"]],
+["effluent",["discharge"]],["sewer",["treated","receiver","plants","power","bod","cod","ss","tan","ghg"]],
+["industrial_water",["total","self_intake","tap"]],
+["domestic_water",["per_capita","tap","self_intake"]],
+["tap_water",["per_capita","consumption","population"]],
+["desalination",["designed_capacity"]],
+["desalination_plant",["actual_production","intake","brine","operation_days"]],
+["river",[]],["groundwater",[]]];
+function tsRelabel(){
+  $("ts-title").textContent=t().tsTitle;
+  $("ts-go").textContent=t().tsLoad;
+  $("ts-id").placeholder=t().tsId;
+  const cur=$("ts-cat").value||"reservoir";
+  $("ts-cat").innerHTML=TS_CATS.map(([c])=>`<option value="${c}">${esc(catName(c))}</option>`).join("");
+  $("ts-cat").value=cur; tsMetrics();
+}
+function tsMetrics(){
+  const m=(TS_CATS.find(a=>a[0]===$("ts-cat").value)||[])[1]||[];
+  $("ts-metric").innerHTML=m.map(v=>`<option value="${v}">${v}</option>`).join("");
+}
+$("ts-cat").onchange=tsMetrics;
+async function loadTs(){
+  const cat=$("ts-cat").value, raw=$("ts-id").value.trim();
+  const params=new URLSearchParams({category:cat,metric:$("ts-metric").value});
+  if(cat==="reservoir"||cat==="effluent"||cat==="sewer") params.set("id",raw||(cat==="sewer"?"national":"all"));
+  else if(raw) params.set("q",raw);
+  $("ts-stat").textContent="Loading…";
+  const r=await fetch("/api/timeseries?"+params); const d=await r.json();
+  const pts=(d.points||[]).filter(p=>p.value!==null&&p.value!==undefined);
+  $("ts-note").textContent=lang==="zh"?(d.note_zh||""):(d.note_en||"");
+  if(d.status!=="ok"||pts.length<2){
+    $("ts-chart").innerHTML=""; $("ts-stat").textContent=t().tsCannot+" · "+(d.name||cat);
+    return;
+  }
+  const vals=pts.map(p=>p.value), mn=Math.min(...vals), mx=Math.max(...vals);
+  const W=900,H=180,pad=36, span=(mx-mn)||1;
+  const xy=pts.map((p,i)=>[pad+i*(W-2*pad)/Math.max(1,pts.length-1),
+    H-pad-(p.value-mn)/span*(H-2*pad)]);
+  const line=xy.map(a=>a.map(v=>v.toFixed(1)).join(",")).join(" ");
+  const dots=pts.map((p,i)=>`<circle cx="${xy[i][0].toFixed(1)}" cy="${xy[i][1].toFixed(1)}" r="3" fill="#0284c7"><title>${esc(p.t)}: ${p.value} ${esc(d.unit||"")}</title></circle>`).join("");
+  $("ts-chart").innerHTML=`<svg id="ts-svg" viewBox="0 0 ${W} ${H}" style="width:100%;max-height:220px;background:#fff;border:1px solid #cbd5e1;border-radius:8px" role="img" aria-label="time series chart"><polyline points="${line}" fill="none" stroke="#0284c7" stroke-width="2"/>${dots}<text x="${pad}" y="16" font-size="12">${mx} ${esc(d.unit||"")}</text><text x="${pad}" y="${H-8}" font-size="12">${mn} · ${esc(pts[0].t)} → ${esc(pts[pts.length-1].t)}</text></svg>`;
+  const s=d.stats||{};
+  $("ts-stat").textContent=`${d.name||cat} · ${d.metric} · n=${s.with_value} mean=${s.mean} change=${s.change} (${s.change_pct??"—"}%) ${s.trend}`;
+}
+$("ts-go").onclick=loadTs;
+relabel(); tsRelabel();
 load();
 </script>
 </body>

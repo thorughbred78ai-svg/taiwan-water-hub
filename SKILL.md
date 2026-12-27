@@ -19,6 +19,7 @@ cargo run --release        # http://127.0.0.1:8936
   (`all`/empty interleaves every category; response includes
   `by_category` matched statistics and bilingual `*_en` fields)
 - `GET /api/stats`, `GET /api/sewer`, `GET /api/export.csv`
+- `GET /api/timeseries` catalogue; `?category=reservoir&id=all|res-{id}&metric=storage_pct|water_level|effective_storage|inflow|outflow`, effluent/sewer/annual series; river/groundwater history cannot_judge
 - OGC API - Features: `GET /ogc`, `/ogc/conformance`, `/ogc/collections`,
   `/ogc/collections/{category}/items?limit=&offset=&bbox=&q=` (GeoJSON),
   `/ogc/collections/{category}/items/{id}`

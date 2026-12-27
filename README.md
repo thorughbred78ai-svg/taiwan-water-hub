@@ -8,7 +8,9 @@ Unified water-resources GIS for Taiwan in one Rust service: fifteen
 categories on a MapLibre GL map with keyword / county / district /
 category search, a category-grouped list, per-category statistics and
 CSV export, plus OGC API - Features, WFS 2.0 and WMS 1.3 standard
-interfaces (v1.4.0). "All categories" interleaves every category so the map,
+interfaces (v1.4.0), time-series charts (v1.5.0: reservoir hourly,
+effluent history, sewer monthly, annual water-use/desalination series;
+river/groundwater history cannot be judged from the latest-only IoW feed). "All categories" interleaves every category so the map,
 list and statistics all represent every category (fixed in v1.3.0).
 Bilingual zh-TW / English UI; in English mode only proper nouns
 (plant/station names) stay in Chinese. Creator: HHHuang. MIT.
@@ -23,6 +25,7 @@ cargo run --release        # http://127.0.0.1:8936
 curl -s http://127.0.0.1:8936/api/health
 curl -s "http://127.0.0.1:8936/api/points?category=all"
 curl -s "http://127.0.0.1:8936/api/points?category=tap_plant&q=plant"
+curl -s "http://127.0.0.1:8936/api/timeseries?category=reservoir&id=all&metric=storage_pct"
 curl -s http://127.0.0.1:8936/ogc/collections
 curl -s "http://127.0.0.1:8936/ogc/collections/reservoir/items?limit=5"
 curl -s "http://127.0.0.1:8936/wfs?service=WFS&version=2.0.0&request=GetCapabilities"

@@ -63,6 +63,12 @@
 //     (GeoJSON + GML), WMS 1.3 GetCapabilities/GetMap (SVG/BMP point
 //     rendering)/GetFeatureInfo. Layers = the fifteen categories;
 //     cannot-judge categories publish empty collections, never faked.
+//   - v1.5.0: time series /api/timeseries (+ .csv) and chart UI.
+//     Reservoir hourly status (24 timestamps probed), STA effluent
+//     observation history, NLMA sewer monthly + GHG annual, and
+//     multi-year annual series (industrial/domestic/tap/desal).
+//     River/groundwater IoW feeds expose only the latest measurement
+//     keyless, so their history is cannot-judge, never interpolated.
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -1650,6 +1656,392 @@ async fn wms(State(app): State<App>, Query(raw): Query<HashMap<String, String>>)
     }
 }
 
+
+// ---- v1.5.0 time series ----
+
+#[derive(Deserialize, Default)]
+struct TsQ {
+    category: Option<String>, id: Option<String>, q: Option<String>,
+    metric: Option<String>, limit: Option<usize>,
+}
+fn ts_stats(points: &[(String, Option<f64>)]) -> Value {
+    let vals: Vec<f64> = points.iter().filter_map(|(_, v)| *v).collect();
+    if vals.is_empty() {
+        return json!({"count":points.len(),"with_value":0,"min":null,"max":null,
+            "mean":null,"first":null,"last":null,"change":null,"change_pct":null,
+            "trend":"cannot_judge"});
+    }
+    let min = vals.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = vals.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+    let (first, last) = (vals[0], vals[vals.len() - 1]);
+    let change = last - first;
+    json!({"count":points.len(),"with_value":vals.len(),
+        "min":(min*1000.0).round()/1000.0,"max":(max*1000.0).round()/1000.0,
+        "mean":(mean*1000.0).round()/1000.0,"first":first,"last":last,
+        "change":(change*1000.0).round()/1000.0,
+        "change_pct": if first != 0.0 { json!((change/first*1000.0).round()/10.0) } else { Value::Null },
+        "trend": if change > 0.0 {"up"} else if change < 0.0 {"down"} else {"flat"}})
+}
+fn ts_response(category: &str, id: &str, name: &str, metric: &str, unit: &str,
+               points: Vec<(String, Option<f64>)>, source: &str,
+               note_zh: &str, note_en: &str) -> Value {
+    let stats = ts_stats(&points);
+    let status = if stats["with_value"].as_u64().unwrap_or(0) >= 2 { "ok" } else { "cannot_judge" };
+    json!({"status":status,"category":category,"id":id,"name":name,
+        "metric":metric,"unit":unit,"source":source,
+        "note_zh":note_zh,"note_en":note_en,"stats":stats,
+        "points":points.iter().map(|(t, v)| json!({"t":t,"value":v})).collect::<Vec<_>>()})
+}
+fn ts_cannot(category: &str, id: &str, name: &str, metric: &str,
+             note_zh: &str, note_en: &str, latest: Option<Value>) -> Value {
+    json!({"status":"cannot_judge","category":category,"id":id,"name":name,
+        "metric":metric,"unit":"","source":"","note_zh":note_zh,"note_en":note_en,
+        "stats":ts_stats(&[]),"points":[],"latest":latest})
+}
+fn ts_catalog() -> Value {
+    json!({"series":[
+        {"category":"reservoir","id":"res-{identifier}|all","metrics":["storage_pct","water_level","effective_storage","inflow","outflow"],"resolution":"hourly, latest ~24 timestamps from WRA status feed"},
+        {"category":"effluent","id":"eff-{datastreamId}","metrics":["discharge"],"resolution":"STA observation history, latest 200"},
+        {"category":"sewer","id":"national","metrics":["treated","receiver","plants","power","bod","cod","ss","tan","ghg"],"resolution":"monthly (current year) + GHG annual"},
+        {"category":"industrial_water","id":"area 1-5","metrics":["total","self_intake","tap"],"resolution":"annual, approved years only"},
+        {"category":"domestic_water","id":"county zh/en/code","metrics":["per_capita","tap","self_intake"],"resolution":"annual, approved years only"},
+        {"category":"tap_water","id":"county zh/en","metrics":["per_capita","consumption","population"],"resolution":"annual"},
+        {"category":"desalination","id":"plant name (q)","metrics":["designed_capacity"],"resolution":"annual"},
+        {"category":"desalination_plant","id":"plant name (q)","metrics":["actual_production","intake","brine","operation_days"],"resolution":"annual"},
+        {"category":"river","id":"river-{stationId}","metrics":[],"resolution":"cannot_judge: IoW keyless feed exposes latest measurement only"},
+        {"category":"groundwater","id":"groundwater-{stationId}","metrics":[],"resolution":"cannot_judge: IoW keyless feed exposes latest measurement only"}],
+        "note":"cannot_judge history is never interpolated or derived from another variable"})
+}
+async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Value)> {
+    let cat = q.category.clone().unwrap_or_default();
+    if cat.is_empty() { return Ok(ts_catalog()); }
+    if !CATEGORIES.contains(&cat.as_str()) {
+        return Err((StatusCode::NOT_FOUND,
+            json!({"code":"NotFound","description":"unknown category"})));
+    }
+    let id = q.id.clone().unwrap_or_default();
+    let query = q.q.clone().unwrap_or_default();
+    let metric = q.metric.clone().unwrap_or_default();
+    let limit = q.limit.unwrap_or(500).clamp(2, 5000);
+    let (pts, _) = build_points_cached(app).await;
+    let find_point = |pts: &[Value]| -> Option<Value> {
+        pts.iter().find(|p| p["category"] == cat.as_str()
+            && ((!id.is_empty() && p["id"] == id.as_str())
+                || (!query.is_empty() && (p["name"].as_str().unwrap_or("").contains(&query)
+                    || p["name_en"].as_str().unwrap_or("").to_lowercase()
+                        .contains(&query.to_lowercase())))))
+            .cloned()
+    };
+    match cat.as_str() {
+        "reservoir" => {
+            let metric = if metric.is_empty() { "storage_pct".into() } else { metric };
+            let (status_b, ops_b) = tokio::join!(
+                fetch_cached(app, RES_STATUS), fetch_cached(app, RES_OPS));
+            let rows: Vec<Value> = status_b.ok()
+                .and_then(|(b, _, _)| serde_json::from_str::<Value>(&b).ok())
+                .and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            let mut cap: HashMap<String, f64> = HashMap::new();
+            if let Ok((b, _, _)) = ops_b {
+                if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(&b) {
+                    for r in &a {
+                        if let (Some(i), Some(c)) = (r["reservoiridentifier"].as_str(),
+                                                     fnum(&r["capacity"])) {
+                            cap.insert(i.into(), c);
+                        }
+                    }
+                }
+            }
+            let field = match metric.as_str() {
+                "water_level" => "waterlevel",
+                "effective_storage" => "effectivewaterstoragecapacity",
+                "inflow" => "inflowdischarge",
+                "outflow" => "totaloutflow",
+                _ => "",
+            };
+            let unit = match metric.as_str() {
+                "storage_pct" => "%", "water_level" => "m",
+                "effective_storage" => "10k m3", _ => "m3/s",
+            };
+            if (id.is_empty() || id == "all") && query.is_empty() {
+                // mean storage rate across reservoirs per timestamp
+                let mut by_t: HashMap<String, Vec<f64>> = HashMap::new();
+                for r in &rows {
+                    let rid = r["reservoiridentifier"].as_str().unwrap_or("");
+                    let v = if metric == "storage_pct" {
+                        match (fnum(&r["effectivewaterstoragecapacity"]), cap.get(rid)) {
+                            (Some(e), Some(c)) if *c > 0.0 => Some(e / c * 100.0),
+                            _ => None,
+                        }
+                    } else { fnum(&r[field]) };
+                    if let (Some(t), Some(v)) = (r["observationtime"].as_str(), v) {
+                        by_t.entry(t.into()).or_default().push(v);
+                    }
+                }
+                let mut times: Vec<String> = by_t.keys().cloned().collect();
+                times.sort();
+                let points: Vec<(String, Option<f64>)> = times.into_iter().map(|t| {
+                    let vs = &by_t[&t];
+                    (t, Some((vs.iter().sum::<f64>() / vs.len() as f64 * 10.0).round() / 10.0))
+                }).collect();
+                return Ok(ts_response(&cat, "all", "All reservoirs (mean)", &metric, unit,
+                    points, "WRA open-data reservoir status + daily operations capacity",
+                    "全水庫平均（各時點有回報且容量對接者，回報座數不一會影響平均）；蓄水率=有效蓄水量/容量；近24小時逐時",
+                    "Mean across reservoirs reporting at each timestamp with matched capacity (reporting set varies); storage rate = effective storage / capacity; hourly, latest ~24 timestamps"));
+            }
+            let point = find_point(&pts);
+            let rid = point.as_ref().and_then(|p| p["id"].as_str())
+                .map(|s| s.trim_start_matches("res-").to_string())
+                .unwrap_or_else(|| id.trim_start_matches("res-").to_string());
+            let name = point.as_ref().and_then(|p| p["name"].as_str()).unwrap_or(&rid).to_string();
+            let mut sel: Vec<&Value> = rows.iter()
+                .filter(|r| r["reservoiridentifier"].as_str() == Some(rid.as_str())).collect();
+            sel.sort_by_key(|r| r["observationtime"].as_str().unwrap_or("").to_string());
+            let points: Vec<(String, Option<f64>)> = sel.iter().map(|r| {
+                let v = if metric == "storage_pct" {
+                    match (fnum(&r["effectivewaterstoragecapacity"]), cap.get(&rid)) {
+                        (Some(e), Some(c)) if *c > 0.0 =>
+                            Some((e / c * 1000.0).round() / 10.0),
+                        _ => None,
+                    }
+                } else { fnum(&r[field]) };
+                (r["observationtime"].as_str().unwrap_or("").into(), v)
+            }).collect();
+            Ok(ts_response(&cat, &format!("res-{rid}"), &name, &metric, unit, points,
+                "WRA open-data reservoir status + daily operations capacity",
+                "近24小時逐時水情；蓄水率=有效蓄水量/每日營運容量，缺容量者無法判讀",
+                "Hourly status, latest ~24 timestamps; storage rate = effective storage / daily capacity; missing capacity = cannot judge"))
+        }
+        "effluent" => {
+            let point = find_point(&pts);
+            let sid = point.as_ref().and_then(|p| p["id"].as_str())
+                .map(|s| s.trim_start_matches("eff-").to_string())
+                .unwrap_or_else(|| id.trim_start_matches("eff-").to_string());
+            if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_digit()) {
+                return Ok(ts_cannot(&cat, &id, "", "discharge",
+                    "請提供 id=eff-{datastreamId}（見 /api/points?category=effluent）",
+                    "Provide id=eff-{datastreamId} (see /api/points?category=effluent)", point));
+            }
+            let url = format!("https://sta.colife.org.tw/STA_WaterResource_v2/v1.0/Datastreams({sid})/Observations?$orderby=phenomenonTime%20desc&$top={limit}");
+            let mut points: Vec<(String, Option<f64>)> = Vec::new();
+            if let Ok((b, _, _)) = fetch_cached(app, &url).await {
+                if let Ok(v) = serde_json::from_str::<Value>(&b) {
+                    if let Some(rows) = v["value"].as_array() {
+                        for r in rows {
+                            points.push((r["phenomenonTime"].as_str().unwrap_or("").into(),
+                                         fnum(&r["result"])));
+                        }
+                    }
+                }
+            }
+            points.reverse();
+            let name = point.as_ref().and_then(|p| p["name"].as_str()).unwrap_or(&sid).to_string();
+            Ok(ts_response(&cat, &format!("eff-{sid}"), &name, "discharge", "m3", points,
+                "STA SensorThings wastewater-discharge observations (NLMA via NCHC CKAN wra04)",
+                "污水放水量感測歷史觀測；放水量不等於放流水水質合格；測站新鮮度不一",
+                "Wastewater-discharge sensor observation history; volume is not effluent-quality compliance; freshness varies"))
+        }
+        "sewer" => {
+            let metric = if metric.is_empty() { "treated".into() } else { metric };
+            if metric == "ghg" {
+                let mut points = Vec::new();
+                if let Ok((b, _, _)) = fetch_cached_sewer(app, SEWER_GHGI, None).await {
+                    if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&b) {
+                        for r in &rows {
+                            let y = r["Year"].as_str().unwrap_or("");
+                            let roc: i64 = y.chars().filter(|c| c.is_ascii_digit())
+                                .collect::<String>().parse().unwrap_or(0);
+                            points.push((format!("{}", roc + 1911),
+                                         snum(&r["STATotalEmissions"])));
+                        }
+                    }
+                }
+                points.sort_by(|a, b| a.0.cmp(&b.0));
+                return Ok(ts_response(&cat, "national", "National sewer GHG", "ghg",
+                    "10k tCO2e/year", points, "NLMA sewer cloud GHG inventory",
+                    "全國公共污水處理廠溫室氣體盤查年系列",
+                    "National public wastewater plant GHG inventory, annual"));
+            }
+            let stats_b = fetch_cached_sewer(app, SEWER_STATS, None).await;
+            let stats = stats_b.as_ref().ok().and_then(|(b, _, _)| parse_sewer_stats(b));
+            let greg = stats.as_ref().and_then(|s| s["roc_year"].as_str())
+                .and_then(|y| y.parse::<i64>().ok()).map(|y| y + 1911).unwrap_or(2026);
+            let field = match metric.as_str() {
+                "receiver" => "STAReceiver", "plants" => "STASewageCount",
+                "power" => "STAPowerUse", "bod" => "STABOD", "cod" => "STACOD",
+                "ss" => "STASS", "tan" => "STATAN", _ => "STATotalTreatedVolume",
+            };
+            let unit = match metric.as_str() {
+                "receiver" => "10k households", "plants" => "plants",
+                "power" => "10k kWh/month", "treated" => "10k t/day",
+                _ => "t/month",
+            };
+            let mut points = Vec::new();
+            let nos_url = format!("{SEWER_NOS}?year={greg}");
+            if let Ok((b, _, _)) = fetch_cached_sewer(app, &nos_url, None).await {
+                if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&b) {
+                    for r in &rows {
+                        points.push((r["YearMonth"].as_str().unwrap_or("").into(),
+                                     snum(&r[field])));
+                    }
+                }
+            }
+            Ok(ts_response(&cat, "national", "National sewer statistics", &metric, unit,
+                points, "NLMA sewer cloud monthly statistics",
+                "全國公共污水處理廠月統計（當年度）；縣市普及率無法判讀",
+                "National public wastewater plant monthly statistics (current year); county coverage cannot be judged"))
+        }
+        "industrial_water" | "domestic_water" | "tap_water"
+        | "desalination" | "desalination_plant" => {
+            let (url, def_metric) = match cat.as_str() {
+                "industrial_water" => (INDUSTRIAL, "total"),
+                "domestic_water" => (DOMESTIC, "per_capita"),
+                "tap_water" => (TAP_WATER, "per_capita"),
+                "desalination" => (DESAL, "designed_capacity"),
+                _ => (DESAL_PLANT, "actual_production"),
+            };
+            let metric = if metric.is_empty() { def_metric.into() } else { metric };
+            let rows: Vec<Value> = fetch_cached(app, url).await.ok()
+                .and_then(|(b, _, _)| serde_json::from_str::<Value>(&b).ok())
+                .and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            let point = find_point(&pts);
+            // Resolve the series key from id/q/point.
+            let key = if !query.is_empty() { query.clone() }
+                else if let Some(p) = &point {
+                    match cat.as_str() {
+                        "industrial_water" => p["id"].as_str().unwrap_or("")
+                            .rsplit('-').next().unwrap_or("").into(),
+                        "domestic_water" => p["county"].as_str().unwrap_or("").into(),
+                        "tap_water" => p["county"].as_str().unwrap_or("").into(),
+                        _ => p["name"].as_str().unwrap_or("").into(),
+                    }
+                } else { id.clone() };
+            let mut points: Vec<(String, Option<f64>)> = Vec::new();
+            let mut name = key.clone();
+            for r in &rows {
+                let (matches, year, value) = match cat.as_str() {
+                    "industrial_water" => {
+                        let area = r["area"].as_str().unwrap_or("");
+                        let f = match metric.as_str() {
+                            "self_intake" => "selfintakeconsumptionofwater",
+                            "tap" => "tapconsumptionofwater",
+                            _ => "totalconsumptionofwater",
+                        };
+                        (r["status"].as_str() == Some("2") && area == key,
+                         r["year"].as_str().and_then(|y| y.parse::<i64>().ok()).map(|y| y + 1911),
+                         fnum(&r[f]))
+                    }
+                    "domestic_water" => {
+                        let code = r["countycode"].as_str().unwrap_or("");
+                        let county = COUNTY_CODES.iter().find(|c| c.0 == code)
+                            .map(|c| c.1).unwrap_or("");
+                        let f = match metric.as_str() {
+                            "tap" => "tapconsumptionofwater",
+                            "self_intake" => "selfintakeconsumptionofwater",
+                            _ => "thedailydomesticconsumptionofwaterperpersonn",
+                        };
+                        (r["status"].as_str() == Some("2")
+                            && (county == key || code == key || county_en(county) == key),
+                         r["year"].as_str().and_then(|y| y.parse::<i64>().ok()).map(|y| y + 1911),
+                         fnum(&r[f]))
+                    }
+                    "tap_water" => {
+                        let county = norm_county(r["executingunit"].as_str().unwrap_or(""));
+                        let f = match metric.as_str() {
+                            "consumption" => "consumptionofwater",
+                            "population" => "populationserved",
+                            _ => "thedailydomesticconsumptionofwaterperperson",
+                        };
+                        (county == key || county_en(&county) == key,
+                         r["year"].as_str().and_then(|y| y.parse::<i64>().ok()),
+                         fnum(&r[f]))
+                    }
+                    "desalination" => (
+                        r["productionplant"].as_str().unwrap_or("").contains(&key) && !key.is_empty(),
+                        r["year"].as_str().and_then(|y| y.parse::<i64>().ok()),
+                        fnum(&r["designedcapacity"])),
+                    _ => {
+                        let f = match metric.as_str() {
+                            "intake" => "seawaterintakecapacity",
+                            "brine" => "outletcapacityofdensesalinewater",
+                            "operation_days" => "actualoperationtime",
+                            _ => "actualwaterrelease",
+                        };
+                        (r["produntionplant"].as_str().unwrap_or("").contains(&key) && !key.is_empty(),
+                         r["year"].as_str().and_then(|y| y.parse::<i64>().ok()),
+                         fnum(&r[f]))
+                    }
+                };
+                if matches {
+                    if let Some(y) = year { points.push((y.to_string(), value)); }
+                    if cat == "desalination" {
+                        name = r["productionplant"].as_str().unwrap_or(&key).into();
+                    } else if cat == "desalination_plant" {
+                        name = r["produntionplant"].as_str().unwrap_or(&key).into();
+                    }
+                }
+            }
+            points.sort_by(|a, b| a.0.cmp(&b.0));
+            points.dedup_by(|a, b| a.0 == b.0);
+            let unit = match (cat.as_str(), metric.as_str()) {
+                ("industrial_water", _) => "million m3/year",
+                ("domestic_water", "per_capita") | ("tap_water", "per_capita") => "L/person/day",
+                ("domestic_water", _) => "1000 m3/year",
+                ("tap_water", "consumption") => "m3/year",
+                ("tap_water", _) => "persons",
+                ("desalination", _) => "unit not stated in dataset",
+                ("desalination_plant", "operation_days") => "days/year",
+                _ => "10k m3/year",
+            };
+            Ok(ts_response(&cat, &key, &name, &metric, unit, points,
+                "WRA open data annual series (see /api/sources for dataset)",
+                "年度系列（核定年/最新年報）；非即時，勿與即時值混加；工業/生活用水為統計估算",
+                "Annual series (approved/report years); not realtime, do not mix with realtime values; industrial/domestic are statistical estimates"))
+        }
+        _ => {
+            let point = find_point(&pts);
+            let (nz, ne) = match cat.as_str() {
+                "river" | "groundwater" => (
+                    "IoW 免金鑰 feed 僅提供最新量測，無歷史序列，歷史趨勢無法判讀（不內插、不由其他變數推算）",
+                    "The keyless IoW feed exposes only the latest measurement; history cannot be judged (never interpolated or derived)"),
+                "river_flow" => (
+                    "即時流量無免金鑰資料，流量歷史無法判讀（不由水位推算）",
+                    "No keyless realtime flow data; flow history cannot be judged (not derived from water level)"),
+                _ => (
+                    "此類別無免金鑰歷史序列，無法判讀",
+                    "No keyless historical series for this category; cannot judge"),
+            };
+            let pname = point.as_ref().and_then(|p| p["name"].as_str())
+                .unwrap_or("").to_string();
+            Ok(ts_cannot(&cat, &id, &pname, &metric, nz, ne, point))
+        }
+    }
+}
+async fn api_timeseries(State(app): State<App>, Query(q): Query<TsQ>) -> Response {
+    touch(&app).await;
+    match build_timeseries(&app, &q).await {
+        Ok(v) => Json(v).into_response(),
+        Err((code, v)) => (code, Json(v)).into_response(),
+    }
+}
+async fn api_timeseries_csv(State(app): State<App>, Query(q): Query<TsQ>) -> Response {
+    touch(&app).await;
+    match build_timeseries(&app, &q).await {
+        Ok(v) => {
+            let mut out = String::from("\u{feff}t,value\n");
+            if let Some(rows) = v["points"].as_array() {
+                for r in rows {
+                    out.push_str(&format!("{},{}\n",
+                        r["t"].as_str().unwrap_or(""),
+                        r["value"].as_f64().map(|x| x.to_string()).unwrap_or_default()));
+                }
+            }
+            ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], out).into_response()
+        }
+        Err((code, v)) => (code, Json(v)).into_response(),
+    }
+}
+
 fn app_router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
@@ -1667,6 +2059,8 @@ fn app_router(app: App) -> Router {
         .route("/ogc/collections/{id}/items/{fid}", get(ogc_item))
         .route("/wfs", get(wfs))
         .route("/wms", get(wms))
+        .route("/api/timeseries", get(api_timeseries))
+        .route("/api/timeseries.csv", get(api_timeseries_csv))
         .with_state(app)
 }
 
@@ -1921,5 +2315,23 @@ mod tests {
         q.insert("crs".into(), "CRS:84".into());
         q.insert("bbox".into(), "118,21,122.1,26.5".into());
         assert_eq!(wms_bbox(&q), Some((118.0, 21.0, 122.1, 26.5)));
+    }
+
+    #[test]
+    fn timeseries_stats_and_catalog() {
+        let pts = vec![("2024".into(), Some(10.0)), ("2025".into(), None),
+                       ("2026".into(), Some(15.0))];
+        let st = ts_stats(&pts);
+        assert_eq!(st["with_value"], 2);
+        assert_eq!(st["change"], 5.0);
+        assert_eq!(st["change_pct"], 50.0);
+        assert_eq!(st["trend"], "up");
+        assert_eq!(ts_stats(&[])["trend"], "cannot_judge");
+        let cat = ts_catalog();
+        assert!(cat["series"].as_array().unwrap().len() >= 10);
+        let r = ts_response("reservoir", "all", "All", "storage_pct", "%",
+            pts, "s", "n", "n");
+        assert_eq!(r["status"], "ok");
+        assert_eq!(r["points"][1]["value"], Value::Null);
     }
 }
