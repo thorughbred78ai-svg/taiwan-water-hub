@@ -14,6 +14,7 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 | GET | `/api/timeseries` | Time-series catalogue |
 | GET | `/api/timeseries?category=reservoir&id=res-{id}\|all&metric=storage_pct` | Reservoir hourly series (~24 timestamps); also effluent STA history, sewer monthly/GHG, annual industrial/domestic/tap/desalination series. River/groundwater history = cannot_judge (latest only) |
 | GET | `/api/timeseries.csv?category=&id=&metric=` | Time series CSV |
+| GET | `/api/indicators` | Drought/flood indicator dashboard: reservoir storage reference bands (unofficial), lowest reservoirs, 24h mean change, completeness, effluent staleness. SPI and flood risk = cannot_judge (no keyless rainfall baseline / warning thresholds), never safe |
 | GET | `/ogc` | OGC API - Features landing page (links) |
 | GET | `/ogc/conformance` | OGC conformance classes |
 | GET | `/ogc/collections` | Fifteen collections (one per category) |

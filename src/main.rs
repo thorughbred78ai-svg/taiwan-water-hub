@@ -69,6 +69,12 @@
 //     multi-year annual series (industrial/domestic/tap/desal).
 //     River/groundwater IoW feeds expose only the latest measurement
 //     keyless, so their history is cannot-judge, never interpolated.
+//   - v1.6.0: drought/flood indicator dashboard /api/indicators.
+//     Reservoir storage-rate reference bands (unofficial, labelled),
+//     lowest reservoirs, 24h mean change, data completeness, effluent
+//     staleness. SPI cannot be computed without a long-term rainfall
+//     baseline and flood risk cannot be judged without official
+//     warning thresholds: both are cannot-judge, never "safe".
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -2042,6 +2048,150 @@ async fn api_timeseries_csv(State(app): State<App>, Query(q): Query<TsQ>) -> Res
     }
 }
 
+
+// ---- v1.6.0 drought / flood indicators ----
+
+fn storage_band(pct: f64) -> &'static str {
+    if pct < 20.0 { "severe_low" }
+    else if pct < 40.0 { "low" }
+    else if pct < 60.0 { "watch" }
+    else if pct < 80.0 { "moderate" }
+    else { "high" }
+}
+fn median(mut vals: Vec<f64>) -> Option<f64> {
+    if vals.is_empty() { return None; }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = vals.len();
+    Some(if n % 2 == 1 { vals[n / 2] } else { (vals[n / 2 - 1] + vals[n / 2]) / 2.0 })
+}
+fn percentile(mut vals: Vec<f64>, q: f64) -> Option<f64> {
+    if vals.is_empty() { return None; }
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let idx = ((vals.len() - 1) as f64 * q).round() as usize;
+    Some(vals[idx])
+}
+/// Parse "2026-12-27T08:00:00Z" / "+08:00" / "2026-12-27 08:00" to epoch
+/// seconds (days-from-civil). None when unparsable.
+fn parse_iso_epoch(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if s.len() < 16 { return None; }
+    let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (h, mi) = (num(11, 13)?, num(14, 16)?);
+    let sec = num(17, 19).unwrap_or(0);
+    let mut offset = 8 * 3600i64; // naive timestamps treated as Asia/Taipei
+    if s.ends_with('Z') { offset = 0; }
+    else if let Some(pos) = s.rfind(['+', '-']) {
+        if pos > 10 {
+            if let (Some(oh), Some(om)) = (s.get(pos + 1..pos + 3).and_then(|v| v.parse::<i64>().ok()),
+                                           s.get(pos + 4..pos + 6).and_then(|v| v.parse::<i64>().ok())) {
+                offset = (oh * 3600 + om * 60) * if s.as_bytes()[pos] == b'-' { -1 } else { 1 };
+            }
+        }
+    }
+    let yy = if mo <= 2 { y - 1 } else { y };
+    let era = if yy >= 0 { yy } else { yy - 399 } / 400;
+    let yoe = yy - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + sec - offset)
+}
+async fn api_indicators(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (pts, sources) = build_points_cached(&app).await;
+    let now = now_epoch();
+    // Reservoir storage bands (unofficial reference bands)
+    let mut reservoirs: Vec<Value> = pts.iter()
+        .filter(|p| p["category"] == "reservoir").cloned().collect();
+    let rates: Vec<f64> = reservoirs.iter().filter_map(|p| p["value"].as_f64()).collect();
+    let bands = ["severe_low", "low", "watch", "moderate", "high"];
+    let band_counts: Vec<Value> = bands.iter().map(|b| json!({
+        "band": b, "count": rates.iter().filter(|v| storage_band(**v) == *b).count(),
+        "range_pct": match *b { "severe_low" => "<20", "low" => "20-40",
+            "watch" => "40-60", "moderate" => "60-80", _ => ">=80" }})).collect();
+    reservoirs.sort_by(|a, b| a["value"].as_f64().unwrap_or(999.0)
+        .partial_cmp(&b["value"].as_f64().unwrap_or(999.0)).unwrap());
+    let brief = |p: &Value| json!({"id":p["id"],"name":p["name"],"name_en":p["name_en"],
+        "county":p["county"],"county_en":p["county_en"],"storage_pct":p["value"],
+        "band":p["value"].as_f64().map(storage_band),"observed_at":p["observed_at"]});
+    let lowest: Vec<Value> = reservoirs.iter().filter(|p| p["value"].is_number())
+        .take(10).map(brief).collect();
+    let below40: Vec<Value> = reservoirs.iter()
+        .filter(|p| p["value"].as_f64().map(|v| v < 40.0).unwrap_or(false))
+        .map(brief).collect();
+    // 24h all-reservoir mean change via the time-series builder
+    let ts = build_timeseries(&app, &TsQ { category: Some("reservoir".into()),
+        id: Some("all".into()), q: None, metric: Some("storage_pct".into()),
+        limit: None }).await.ok();
+    // River / groundwater distribution (no official thresholds keyless)
+    let dist = |cat: &str| {
+        let rows: Vec<&Value> = pts.iter().filter(|p| p["category"] == cat).collect();
+        // Exclude sentinel/implausible values (probed 2026-12-27:
+        // river feed contains -9999 and 2.7e21); count them openly.
+        let raw_vals: Vec<f64> = rows.iter().filter_map(|p| p["value"].as_f64()).collect();
+        let vals: Vec<f64> = raw_vals.iter().cloned()
+            .filter(|v| v.is_finite() && *v > -999.0 && v.abs() < 10000.0).collect();
+        let implausible = raw_vals.len() - vals.len();
+        let stale = rows.iter().filter(|p| p["observed_at"].as_str()
+            .and_then(parse_iso_epoch).map(|t| now - t > 3600).unwrap_or(true)).count();
+        json!({"stations":rows.len(),"with_value":vals.len(),
+            "missing":rows.len() - raw_vals.len(),
+            "excluded_implausible":implausible,
+            "min":percentile(vals.clone(), 0.0),"p50":percentile(vals.clone(), 0.5),
+            "p90":percentile(vals.clone(), 0.9),"p99":percentile(vals.clone(), 0.99),
+            "max":percentile(vals, 1.0),"stale_over_1h_or_unknown":stale})
+    };
+    // Effluent staleness
+    let eff: Vec<&Value> = pts.iter().filter(|p| p["category"] == "effluent").collect();
+    let eff_stale = eff.iter().filter(|p| p["observed_at"].as_str()
+        .and_then(parse_iso_epoch).map(|t| now - t > 86400).unwrap_or(true)).count();
+    let completeness: Vec<Value> = by_category(&pts).into_iter().map(|mut c| {
+        let total = c["total"].as_u64().unwrap_or(0);
+        let ok = c["with_value"].as_u64().unwrap_or(0);
+        c["completeness_pct"] = if total > 0 {
+            json!((ok as f64 / total as f64 * 1000.0).round() / 10.0)
+        } else { Value::Null };
+        c
+    }).collect();
+    let severe = band_counts[0]["count"].as_u64().unwrap_or(0);
+    let low = band_counts[1]["count"].as_u64().unwrap_or(0);
+    Json(json!({
+        "generated_at": now,
+        "overall": {
+            "level": if severe > 0 { "attention" } else if low > 0 { "monitor" } else { "monitor" },
+            "note_zh": "整體等級僅依水庫蓄水率參考分級彙總，非官方乾旱/洪水警戒；無警戒不等於安全",
+            "note_en": "Overall level summarises unofficial storage reference bands only; it is not an official drought/flood warning, and no warning never means safe"},
+        "drought": {
+            "spi": {"status":"cannot_judge",
+                "note_zh":"SPI 需長期降雨基準（氣候平均/分布），未找到免金鑰基準資料，無法計算，不以蓄水率冒充 SPI",
+                "note_en":"SPI needs a long-term rainfall baseline; no keyless baseline found, so SPI cannot be computed and storage rate is not presented as SPI"},
+            "reservoir_storage": {
+                "reservoirs": reservoirs.len(), "with_rate": rates.len(),
+                "cannot_judge": reservoirs.len() - rates.len(),
+                "mean_pct": if rates.is_empty() { Value::Null } else {
+                    json!((rates.iter().sum::<f64>() / rates.len() as f64 * 10.0).round() / 10.0) },
+                "median_pct": median(rates.clone()).map(|v| (v*10.0).round()/10.0),
+                "min_pct": percentile(rates.clone(), 0.0),
+                "max_pct": percentile(rates, 1.0),
+                "bands": band_counts, "lowest10": lowest, "below_40pct": below40,
+                "mean_24h": ts.as_ref().map(|v| v["stats"].clone()).unwrap_or(Value::Null),
+                "band_note_zh":"蓄水率分級（<20/20-40/40-60/60-80/>=80）為本平台參考分級，非水利署官方乾旱警戒燈號",
+                "band_note_en":"Storage bands (<20/20-40/40-60/60-80/>=80) are this platform's reference bands, not official WRA drought warning levels"}},
+        "flood": {
+            "status":"cannot_judge",
+            "note_zh":"河川洪水風險需各站官方警戒水位，未找到免金鑰警戒門檻資料，無法判讀洪水風險；以下僅測站量測分布與資料新鮮度（哨兵/異常值已排除並計數；各站基準/單位不一，數值不可直接比較），不代表安全",
+            "note_en":"Flood risk needs official per-station warning levels; no keyless thresholds found, so flood risk cannot be judged. Below is measurement distribution/freshness only (sentinel/implausible values excluded and counted; datum/units vary by station, so values are not directly comparable), never a safety claim",
+            "river": dist("river"), "groundwater": dist("groundwater")},
+        "effluent_freshness": {"stations":eff.len(),"stale_over_24h_or_unknown":eff_stale,
+            "note_zh":"放水量感測新鮮度；放水量不等於水質合格",
+            "note_en":"Discharge-sensor freshness; volume is not quality compliance"},
+        "completeness_by_category": completeness,
+        "sources": sources,
+    }))
+}
+
 fn app_router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
@@ -2061,6 +2211,7 @@ fn app_router(app: App) -> Router {
         .route("/wms", get(wms))
         .route("/api/timeseries", get(api_timeseries))
         .route("/api/timeseries.csv", get(api_timeseries_csv))
+        .route("/api/indicators", get(api_indicators))
         .with_state(app)
 }
 
@@ -2333,5 +2484,20 @@ mod tests {
             pts, "s", "n", "n");
         assert_eq!(r["status"], "ok");
         assert_eq!(r["points"][1]["value"], Value::Null);
+    }
+
+    #[test]
+    fn indicator_bands_median_percentile_epoch() {
+        assert_eq!(storage_band(10.0), "severe_low");
+        assert_eq!(storage_band(20.0), "low");
+        assert_eq!(storage_band(55.0), "watch");
+        assert_eq!(storage_band(80.0), "high");
+        assert_eq!(median(vec![1.0, 3.0, 2.0]), Some(2.0));
+        assert_eq!(median(vec![1.0, 3.0]), Some(2.0));
+        assert_eq!(percentile(vec![0.0, 10.0, 20.0, 30.0], 0.5), Some(20.0));
+        // 2026-12-27T08:00:00Z == 2026-12-27T16:00:00+08:00
+        assert_eq!(parse_iso_epoch("2026-12-27T08:00:00Z"),
+                   parse_iso_epoch("2026-12-27T16:00:00+08:00"));
+        assert!(parse_iso_epoch("2025").is_none());
     }
 }
