@@ -49,6 +49,9 @@ h3{margin:10px 0 4px} .group{margin-top:12px}
 <select id="wra-res"></select><select id="wra-metric"></select><select id="wra-county"></select>
 <button id="wra-go"></button> <span id="wra-stat"></span>
 <div id="wra-chart"></div><div id="wra-body"></div></div>
+<div id="livepanel" style="padding:8px 16px;background:#fdf2f8;border-top:1px solid #f9a8d4">
+<b id="live-title"></b> <span id="live-links"></span>
+<div><small id="live-note"></small></div></div>
 <div id="wrap"><div id="map"></div><div id="side">
 <div id="stats"></div><div id="sources"></div><div id="list"></div>
 </div></div>
@@ -63,11 +66,12 @@ const CATS=[["reservoir","水庫蓄水","Reservoir storage"],["water_rights","�
 ["tap_water","自來水","Tap water"],
 ["desalination_plant","海水淡化廠","Desalination plants"],
 ["river_flow","河川流量","River flow"],
-["tap_plant","自來水廠","Tap-water plants"]];
+["tap_plant","自來水廠","Tap-water plants"],
+["live_camera","即時影像","Live cameras"]];
 const COLORS={reservoir:"#0284c7",water_rights:"#7c3aed",river:"#059669",groundwater:"#d97706",
 subsurface:"#94a3b8",effluent:"#dc2626",reclaimed:"#65a30d",desalination:"#0891b2",sewer:"#be185d",
 industrial_water:"#ea580c",domestic_water:"#0d9488",tap_water:"#2563eb",
-desalination_plant:"#9333ea",river_flow:"#16a34a",tap_plant:"#db2777"};
+desalination_plant:"#9333ea",river_flow:"#16a34a",tap_plant:"#db2777",live_camera:"#be185d"};
 const T={
 zh:{title:"台灣統一水資源 GIS 圖台",allCat:"全部類別",allCounty:"全部縣市",allDistrict:"全部區",
  search:"搜尋",keyword:"關鍵字",cannot:"無法判讀",sources:"類資料源",stats:"類別統計（點選篩選）",
@@ -76,6 +80,7 @@ zh:{title:"台灣統一水資源 GIS 圖台",allCat:"全部類別",allCounty:"�
  matched:(a,b)=>`符合 ${a} / 總計 ${b} 點`,group:(shown,total)=>`顯示 ${shown} / 符合 ${total}`,
  noResults:"無結果",tsTitle:"時間序列",tsLoad:"載入歷線",tsId:"id / 名稱（如 res-10204、all、national、桃園市）",tsCannot:"歷史無法判讀",indTitle:"乾旱/洪水指標儀表板",indLoad:"載入指標",indMean:"水庫平均蓄水率",indLowest:"最低蓄水率水庫",indSpi:"SPI-3（ERA5 再分析，非官方乾旱警戒）",indFlood:"洪水警戒水位判定（非官方警戒發布）",indBands:"蓄水率參考分級（非官方警戒）",indMedian:"中位數",indChange24:"24h 平均變化",indAlerts:"達警戒站",indNoAlerts:"目前無達警戒站（已判定站中）",indMatched:"比對",indJudged:"已判定",indRain:"雨量",indBaselineMean:"基準平均",indLevel:{level1:"一級警戒",level2:"二級警戒",level3:"三級警戒",none:"未達警戒"},
  wraTitle:"水利署水情（歷線/燈號/河川/最新）",wraLoad:"載入水情",wraLevel:"水位",wraStorage:"蓄水量",wraThis:"今年",wraLast:"去年",wraAvg:"五年平均",wraLatest:"最新",wraEarly:"水情燈號",wraPublished:"發布日期",wraRegional:"分區結構化燈號無法判讀（官方圖為準）",wraRiver:"河川水情",wraStations:"站",wraAlerts:"達警戒",wraBelow:"未達警戒",wraLatestLinks:"最新水情官方入口",wraCurrent:"目前水位",wraFake:"上游 isFake 標記",
+ liveTitle:"即時影像（官方入口）",liveWra:"水利署防災即時影像（河川、水門、滯洪池）",liveAll:"即時影像監視器總入口",liveSrcWra:"來源：tw.live/wra",liveSrcAll:"來源：tw.live",liveNote:"僅提供官方入口連結（新分頁開啟）；未串接結構化點位/座標/串流，類別點位數 0 非影像支數，狀態無法判讀不代表安全；影像內容與可用性以官方入口為準。",
  warn:"無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡水為年報設計出水量、海水淡化廠為年報實際造水量，兩者無座標僅清單搜尋、勿混加。下水道為國土署雲端公共污水處理廠（清單/全國接管統計即時，座標/設計 CMD 為快照；縣市普及率無法判讀）。水資源利用：工業用水（2020 區域彙總，縣市拆分無法判讀）、生活用水（2020 縣市彙總，2 個縣市代碼上游重複者無法判讀）、自來水（2025 縣市每人每日用水量，供水普及率無法判讀）、河川流量（現存測站位置，即時流量無法判讀）、自來水廠（台水淨水場清單＋即時水質 48 廠，feed 無時間戳）。彙總標記為約略中心，非取水/工廠位置。非官方工具，正式資訊以水利署、國土管理署、台灣自來水公司等機關公告為準。"},
 en:{title:"Taiwan Water Hub — Unified Water GIS",allCat:"All categories",allCounty:"All counties",
  allDistrict:"All districts",search:"Search",keyword:"Keyword",cannot:"Cannot judge",
@@ -85,6 +90,7 @@ en:{title:"Taiwan Water Hub — Unified Water GIS",allCat:"All categories",allCo
  matched:(a,b)=>`${a} matched / ${b} total points`,group:(shown,total)=>`showing ${shown} of ${total} matched`,
  noResults:"No results",tsTitle:"Time series",tsLoad:"Load series",tsId:"id / name (e.g. res-10204, all, national, Taoyuan)",tsCannot:"History cannot be judged",indTitle:"Drought / flood indicators",indLoad:"Load indicators",indMean:"Mean reservoir storage",indLowest:"Lowest-storage reservoirs",indSpi:"SPI-3 (ERA5 reanalysis, not an official drought warning)",indFlood:"Flood warning-level judgement (not an official warning)",indBands:"Storage reference bands (not official warnings)",indMedian:"median",indChange24:"24h mean change",indAlerts:"Stations at warning level",indNoAlerts:"No judged station currently at a warning level",indMatched:"matched",indJudged:"judged",indRain:"rain",indBaselineMean:"baseline mean",indLevel:{level1:"Level 1 warning",level2:"Level 2 warning",level3:"Level 3 warning",none:"Below warning"},
  wraTitle:"WRA water information (hydrograph / lights / river / latest)",wraLoad:"Load WRA water",wraLevel:"Water level",wraStorage:"Storage",wraThis:"This year",wraLast:"Last year",wraAvg:"Five-year average",wraLatest:"Latest",wraEarly:"Drought early-warning lights",wraPublished:"Published",wraRegional:"Structured regional lights cannot be judged (official map prevails)",wraRiver:"River warning",wraStations:"stations",wraAlerts:"at warning level",wraBelow:"Below warning",wraLatestLinks:"Latest-water official links",wraCurrent:"Current level",wraFake:"upstream isFake flag",
+ liveTitle:"Live cameras (official entry)",liveWra:"WRA disaster-prevention live imagery (rivers, sluice gates, detention ponds)",liveAll:"Live camera portal",liveSrcWra:"Source: tw.live/wra",liveSrcAll:"Source: tw.live",liveNote:"Official entry links only (open in a new tab); no structured points, coordinates or streams are ingested, the category count 0 is not a camera count, and cannot-judge never means safe; imagery content and availability follow the official entry.",
  warn:"Cannot judge ≠ safe/normal/compliant: no keyless data found for subsurface flow or reclaimed water — WRA open-data links only. Effluent shows latest wastewater-discharge sensor values (freshness varies; volume is not quality compliance). Desalination is annual designed capacity and desalination plants are annual actual production; both have no coordinates (list/search only) and must not be summed. Sewer shows NLMA public wastewater plants (live roster/national statistics; coordinates/design CMD snapshot; county coverage cannot be judged). Water use: industrial water (2020 regional aggregates; county breakdown cannot be judged), domestic water (2020 county aggregates; two duplicated upstream county codes cannot be judged), tap water (2025 per-capita daily use by county; supply coverage cannot be judged), river flow (existing station locations; realtime flow cannot be judged), tap-water plants (Taiwan Water Corp plant list plus realtime quality for 48 plants; the feed has no timestamp). Aggregate markers are approximate centres, not withdrawal or factory locations. Proper nouns (plant/station names) stay in Chinese. Unofficial tool; official notices prevail."}};
 let lang=localStorage.getItem("water-hub-lang")||"zh";
 let points=[],sources=[],byCat=[],counties=[],countiesEn=[],matched=0,total=0;
@@ -168,6 +174,13 @@ function render(){
      <a href="${esc(s.official_url)}" target="_blank" rel="noopener">${esc(s.official_url)}</a></div>`).join("");
   $("stat").textContent=t().matched(matched,total)+" · "+t().showing(markerCount,cardCount);
 }
+function liveRelabel(){
+  $("live-title").textContent=t().liveTitle;
+  $("live-links").innerHTML=
+    `<a class="chip" data-live="wra" href="https://tw.live/wra/" target="_blank" rel="noopener"><b>${esc(t().liveWra)}</b> · ${esc(t().liveSrcWra)}</a>`+
+    `<a class="chip" data-live="all" href="https://tw.live/" target="_blank" rel="noopener"><b>${esc(t().liveAll)}</b> · ${esc(t().liveSrcAll)}</a>`;
+  $("live-note").textContent=t().liveNote;
+}
 function relabel(){
   document.documentElement.lang=lang==="zh"?"zh-Hant":"en";
   document.title=lang==="zh"?"台灣統一水資源 GIS 圖台 — Taiwan Water Hub":"Taiwan Water Hub — Unified Water GIS";
@@ -208,7 +221,7 @@ async function load(){
 $("go").onclick=load; $("q").onkeydown=e=>{if(e.key==="Enter")load();};
 ["cat","county","district"].forEach(id=>$(id).onchange=load);
 $("csv").onclick=()=>{const p=new URLSearchParams({q:$("q").value,category:$("cat").value,county:$("county").value,district:$("district").value});location.href="/api/export.csv?"+p;};
-$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);relabel();tsRelabel();indRelabel();wraRelabel();render();if(lastTs)renderTs(lastTs);if(lastInd)renderInd(lastInd);if(lastWra)renderWra(lastWra);};
+$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);relabel();tsRelabel();indRelabel();wraRelabel();liveRelabel();render();if(lastTs)renderTs(lastTs);if(lastInd)renderInd(lastInd);if(lastWra)renderWra(lastWra);};
 
 const TS_CATS=[["reservoir",["storage_pct","water_level","effective_storage","inflow","outflow"]],
 ["effluent",["discharge"]],["sewer",["treated","receiver","plants","power","bod","cod","ss","tan","ghg"]],
@@ -347,7 +360,7 @@ function renderWra(d){
   $("wra-stat").textContent=`${h.status||""} · ${e.status||""} · ${rv.status||""} · ${lw.status||""}`;
 }
 $("wra-go").onclick=loadWra;
-relabel(); tsRelabel(); indRelabel(); wraRelabel();
+relabel(); tsRelabel(); indRelabel(); wraRelabel(); liveRelabel();
 load();
 </script>
 </body>

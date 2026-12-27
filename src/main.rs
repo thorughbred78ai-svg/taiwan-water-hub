@@ -1,11 +1,12 @@
 // Taiwan Water Hub — unified water-resources GIS / 台灣統一水資源 GIS 圖台
 // Creator: HHHuang. License: MIT.
 //
-// Fifteen categories: reservoir storage, water rights, river level,
+// Sixteen categories: reservoir storage, water rights, river level,
 // groundwater, subsurface flow, effluent, reclaimed water, desalination,
 // sewer (public wastewater treatment plants), plus the v1.3.0 water-use
 // group: industrial water, domestic water, tap water, desalination
-// plants (operation), river flow stations, tap-water plants.
+// plants (operation), river flow stations, tap-water plants,
+// plus live cameras (v1.9.0, official links only).
 // Live keyless sources probed 2026-12-27 (curl):
 //   - WRA open data reservoir status + daily operations (opendata.wra.gov.tw
 //     api/v2) HTTP 200; ArcGIS GIC_WMS layer 86 reservoir points HTTP 200.
@@ -61,7 +62,7 @@
 //   - v1.4.0: OGC API - Features landing/conformance/collections/items
 //     (GeoJSON), WFS 2.0 GetCapabilities/DescribeFeatureType/GetFeature
 //     (GeoJSON + GML), WMS 1.3 GetCapabilities/GetMap (SVG/BMP point
-//     rendering)/GetFeatureInfo. Layers = the fifteen categories;
+//     rendering)/GetFeatureInfo. Layers = the categories (sixteen since v1.9.0);
 //     cannot-judge categories publish empty collections, never faked.
 //   - v1.5.0: time series /api/timeseries (+ .csv) and chart UI.
 //     Reservoir hourly status (24 timestamps probed), STA effluent
@@ -102,6 +103,12 @@
 //     getRiverCity/getRiverBasin fragments by county (station,
 //     current level, level1/2/3 thresholds; fragment has no
 //     timestamp); latest-water index page official subpage links.
+//   - v1.9.0: live cameras. tw.live/wra (WRA disaster-prevention live
+//     imagery: rivers, sluice gates, detention ponds) and tw.live
+//     probed HTTP 200 on 2026-12-27. No structured camera points,
+//     coordinates or stream URLs are ingested: the category is
+//     cannot_judge with count 0 (not a camera count) and only the
+//     official entry links are published (/api/live-cameras + panel).
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -159,6 +166,8 @@ const WRA_HYDROGRAPH_PAGE: &str = "https://www.wra.gov.tw/wranb/wranb/chart_zh.h
 const WRA_EARLY_WARNING: &str = "https://www.wra.gov.tw/EarlyWarning.aspx?n=18804&sms=9114";
 const WRA_RIVER_WARNING: &str = "https://www.wra.gov.tw/RiverWarning.aspx?n=46048";
 const WRA_LATEST_WATER: &str = "https://www.wra.gov.tw/cl.aspx?n=46044";
+const TW_LIVE_WRA: &str = "https://tw.live/wra/";
+const TW_LIVE: &str = "https://tw.live/";
 const FLOOD_THRESHOLDS: &str = "https://opendata.wra.gov.tw/api/v2/39ad439a-f7aa-4fd4-b1a7-e4622852cc69?format=JSON&size=1000";
 /// SPI representative points: (id, zh, en, region zh, region en, lat, lon)
 const SPI_POINTS: &[(&str, &str, &str, &str, &str, f64, f64)] = &[
@@ -172,7 +181,7 @@ const SPI_POINTS: &[(&str, &str, &str, &str, &str, f64, f64)] = &[
 const CATEGORIES: &[&str] = &["reservoir","water_rights","river","groundwater",
     "subsurface","effluent","reclaimed","desalination","sewer",
     "industrial_water","domestic_water","tap_water","desalination_plant",
-    "river_flow","tap_plant"];
+    "river_flow","tap_plant","live_camera"];
 const CACHE_TTL_SECS: u64 = 600;
 
 fn now_epoch() -> i64 {
@@ -1203,6 +1212,13 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
     ] {
         src(cat, zh, en, "cannot_judge", 0, url, nz, ne, None);
     }
+
+    // 16 live cameras (v1.9.0): official entry links only. No
+    // structured points/coordinates/streams are ingested, so the
+    // count is 0 (not a camera count) and status is cannot_judge.
+    src("live_camera","即時影像","Live cameras","cannot_judge",0,TW_LIVE_WRA,
+        "水利署防災即時影像官方入口 tw.live/wra（河川、水門、滯洪池等）與 tw.live 總入口，僅提供新分頁連結；未串接結構化點位/座標/串流，點位數 0 非影像支數，影像內容與可用性以官方入口為準，無法判讀不代表安全",
+        "Official entry links only: tw.live/wra (WRA disaster-prevention live imagery for rivers, sluice gates and detention ponds) and the tw.live portal, opened in a new tab; no structured points, coordinates or streams are ingested, count 0 is not a camera count, and cannot-judge never means safe", None);
     (pts, sources)
 }
 
@@ -1223,7 +1239,7 @@ async fn build_points_cached(app: &App) -> (Vec<Value>, Vec<Value>) {
     // zero category) for the full TTL; the next request retries.
     let degraded = sources.iter().any(|s| !s["error"].is_null()
         || (s["count"].as_u64() == Some(0)
-            && !matches!(s["category"].as_str(), Some("subsurface") | Some("reclaimed"))));
+            && !matches!(s["category"].as_str(), Some("subsurface") | Some("reclaimed") | Some("live_camera"))));
     if !degraded {
         *app.built.lock().unwrap() = Some((Instant::now(), pts.clone(), sources.clone()));
     }
@@ -1404,6 +1420,7 @@ fn category_title(cat: &str) -> (&'static str, &'static str) {
         "desalination_plant" => ("海水淡化廠", "Desalination plants"),
         "river_flow" => ("河川流量", "River flow"),
         "tap_plant" => ("自來水廠", "Tap-water plants"),
+        "live_camera" => ("即時影像", "Live cameras"),
         _ => ("", ""),
     }
 }
@@ -1455,7 +1472,7 @@ fn ogc_filter(pts: Vec<Value>, cat: &str, q: &OgcQ) -> Vec<Value> {
 async fn ogc_landing(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
     Json(json!({"title":"Taiwan Water Hub OGC API - Features",
-        "description":"Fifteen Taiwan water-resources categories as OGC collections. Cannot-judge categories are empty collections; absence never means safe/normal/compliant.",
+        "description":"Sixteen Taiwan water-resources categories as OGC collections. Cannot-judge categories are empty collections; absence never means safe/normal/compliant.",
         "links":[
             {"href":"/ogc","rel":"self","type":"application/json"},
             {"href":"/ogc/conformance","rel":"conformance","type":"application/json"},
@@ -1549,7 +1566,7 @@ async fn wfs(State(app): State<App>, Query(raw): Query<HashMap<String, String>>)
                 format!("<FeatureType><Name>waterhub:{c}</Name><Title>{} / {}</Title><DefaultCRS>urn:ogc:def:crs:OGC:1.3:CRS84</DefaultCRS><WGS84BoundingBox><LowerCorner>118.0 21.0</LowerCorner><UpperCorner>122.1 26.5</UpperCorner></WGS84BoundingBox></FeatureType>",
                     xml_escape(en), xml_escape(zh))
             }).collect();
-            xml_response(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><WFS_Capabilities xmlns=\"http://www.opengis.net/wfs/2.0\" xmlns:ows=\"http://www.opengis.net/ows/1.1\" xmlns:waterhub=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\" version=\"2.0.0\"><ows:ServiceIdentification><ows:Title>Taiwan Water Hub WFS</ows:Title><ows:Abstract>Fifteen Taiwan water-resources categories. Cannot-judge categories return zero features; absence never means safe.</ows:Abstract></ows:ServiceIdentification><ows:OperationsMetadata><ows:Operation name=\"GetCapabilities\"/><ows:Operation name=\"DescribeFeatureType\"/><ows:Operation name=\"GetFeature\"/></ows:OperationsMetadata><FeatureTypeList>{types}</FeatureTypeList></WFS_Capabilities>"))
+            xml_response(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><WFS_Capabilities xmlns=\"http://www.opengis.net/wfs/2.0\" xmlns:ows=\"http://www.opengis.net/ows/1.1\" xmlns:waterhub=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\" version=\"2.0.0\"><ows:ServiceIdentification><ows:Title>Taiwan Water Hub WFS</ows:Title><ows:Abstract>Sixteen Taiwan water-resources categories. Cannot-judge categories return zero features; absence never means safe.</ows:Abstract></ows:ServiceIdentification><ows:OperationsMetadata><ows:Operation name=\"GetCapabilities\"/><ows:Operation name=\"DescribeFeatureType\"/><ows:Operation name=\"GetFeature\"/></ows:OperationsMetadata><FeatureTypeList>{types}</FeatureTypeList></WFS_Capabilities>"))
         }
         "describefeaturetype" => xml_response(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xsd:schema xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:gml=\"http://www.opengis.net/gml/3.2\" targetNamespace=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\" elementFormDefault=\"qualified\"><xsd:element name=\"feature\" type=\"waterhub:FeatureType\" xmlns:waterhub=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\"/><xsd:complexType name=\"FeatureType\"><xsd:sequence><xsd:element name=\"geometry\" type=\"gml:PointPropertyType\" minOccurs=\"0\"/><xsd:element name=\"name\" type=\"xsd:string\"/><xsd:element name=\"category\" type=\"xsd:string\"/><xsd:element name=\"county\" type=\"xsd:string\"/><xsd:element name=\"district\" type=\"xsd:string\"/><xsd:element name=\"value\" type=\"xsd:double\" minOccurs=\"0\"/><xsd:element name=\"unit\" type=\"xsd:string\"/><xsd:element name=\"status\" type=\"xsd:string\"/><xsd:element name=\"observed_at\" type=\"xsd:string\"/></xsd:sequence></xsd:complexType></xsd:schema>".into()),
@@ -1626,7 +1643,7 @@ async fn wms(State(app): State<App>, Query(raw): Query<HashMap<String, String>>)
                 format!("<Layer queryable=\"1\"><Name>{c}</Name><Title>{} / {}</Title><CRS>EPSG:4326</CRS><CRS>CRS:84</CRS><EX_GeographicBoundingBox><westBoundLongitude>118.0</westBoundLongitude><eastBoundLongitude>122.1</eastBoundLongitude><southBoundLatitude>21.0</southBoundLatitude><northBoundLatitude>26.5</northBoundLatitude></EX_GeographicBoundingBox></Layer>",
                     xml_escape(en), xml_escape(zh))
             }).collect();
-            xml_response(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><WMS_Capabilities xmlns=\"http://www.opengis.net/wms\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.3.0\"><Service><Name>WMS</Name><Title>Taiwan Water Hub WMS</Title><Abstract>Fifteen Taiwan water-resources categories as point layers. Cannot-judge categories render no points; absence never means safe.</Abstract></Service><Capability><Request><GetCapabilities><Format>text/xml</Format></GetCapabilities><GetMap><Format>image/svg+xml</Format><Format>image/bmp</Format></GetMap><GetFeatureInfo><Format>application/json</Format></GetFeatureInfo></Request><Exception><Format>XML</Format></Exception><Layer><Title>Taiwan Water Hub</Title><CRS>EPSG:4326</CRS><CRS>CRS:84</CRS>{layers}</Layer></Capability></WMS_Capabilities>"))
+            xml_response(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><WMS_Capabilities xmlns=\"http://www.opengis.net/wms\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.3.0\"><Service><Name>WMS</Name><Title>Taiwan Water Hub WMS</Title><Abstract>Sixteen Taiwan water-resources categories as point layers. Cannot-judge categories render no points; absence never means safe.</Abstract></Service><Capability><Request><GetCapabilities><Format>text/xml</Format></GetCapabilities><GetMap><Format>image/svg+xml</Format><Format>image/bmp</Format></GetMap><GetFeatureInfo><Format>application/json</Format></GetFeatureInfo></Request><Exception><Format>XML</Format></Exception><Layer><Title>Taiwan Water Hub</Title><CRS>EPSG:4326</CRS><CRS>CRS:84</CRS>{layers}</Layer></Capability></WMS_Capabilities>"))
         }
         "getmap" | "getfeatureinfo" => {
             let cats = wms_layers(&q);
@@ -2959,6 +2976,27 @@ fn urlencoding(s: &str) -> String {
     }).collect()
 }
 
+// ---- v1.9.0 live cameras: official entry links only ----
+fn live_cameras() -> Value {
+    json!({"status":"cannot_judge","category":"live_camera","count":0,
+        "points":[],
+        "links":[
+            {"id":"tw_live_wra","name_zh":"水利署防災即時影像（河川、水門、滯洪池）",
+             "name_en":"WRA disaster-prevention live imagery (rivers, sluice gates, detention ponds)",
+             "url":TW_LIVE_WRA,"source_zh":"來源：tw.live/wra（水利署防災即時影像入口）",
+             "source_en":"Source: tw.live/wra (WRA disaster-prevention live imagery entry)"},
+            {"id":"tw_live","name_zh":"即時影像監視器總入口",
+             "name_en":"Live camera portal",
+             "url":TW_LIVE,"source_zh":"來源：tw.live",
+             "source_en":"Source: tw.live"}],
+        "note_zh":"僅提供官方入口連結（新分頁開啟）；未串接結構化點位、座標或串流，count 0 非影像支數；影像內容、即時性與可用性以官方入口為準，無法判讀不代表安全/正常",
+        "note_en":"Official entry links only (open in a new tab); no structured points, coordinates or streams are ingested and count 0 is not a camera count; imagery content, freshness and availability follow the official entry, and cannot-judge never means safe or normal"})
+}
+async fn api_live_cameras(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    Json(live_cameras())
+}
+
 fn app_router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
@@ -2980,6 +3018,7 @@ fn app_router(app: App) -> Router {
         .route("/api/timeseries.csv", get(api_timeseries_csv))
         .route("/api/indicators", get(api_indicators))
         .route("/api/wra-water", get(api_wra_water))
+        .route("/api/live-cameras", get(api_live_cameras))
         .with_state(app)
 }
 
@@ -3356,5 +3395,26 @@ mod tests {
         let links = parse_latest_links("EarlyWarning.aspx?n=18804&amp;sms=9114 ReservoirWarningImage.aspx?n=46045 ReservoirWarningTable.aspx?n=46046 ReservoirWarning.aspx?n=46047 RiverWarning.aspx?n=46048");
         assert_eq!(links.len(), 5);
         assert_eq!(wra_sources().len(), 4);
+    }
+
+    #[test]
+    fn live_camera_links_only_no_faked_points() {
+        assert!(CATEGORIES.contains(&"live_camera"));
+        assert_eq!(CATEGORIES.len(), 16);
+        assert_eq!(category_title("live_camera").1, "Live cameras");
+        let v = live_cameras();
+        assert_eq!(v["status"], "cannot_judge");
+        assert_eq!(v["count"], 0);
+        assert_eq!(v["points"].as_array().unwrap().len(), 0);
+        let links = v["links"].as_array().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0]["url"], "https://tw.live/wra/");
+        assert_eq!(links[1]["url"], "https://tw.live/");
+        for l in links {
+            for k in ["name_en", "source_en"] {
+                assert!(!l[k].as_str().unwrap().chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{k}");
+            }
+        }
+        assert!(!v["note_en"].as_str().unwrap().chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
     }
 }

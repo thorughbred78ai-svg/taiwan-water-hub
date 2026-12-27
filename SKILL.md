@@ -1,6 +1,6 @@
 ---
 name: taiwan-water-hub
-description: Query Taiwan water resources in fifteen categories — reservoir storage, water rights, river/groundwater stations, effluent sensors, desalination, sewer plants, and the water-use group (industrial water, domestic water, tap water, desalination plant operation, river-flow stations, tap-water plants) — plus cannot-judge status for subsurface flow and reclaimed water. Use when asked about Taiwan water GIS, water use statistics, tap-water plants, river flow stations or desalination plants.
+description: Query Taiwan water resources in sixteen categories — reservoir storage, water rights, river/groundwater stations, effluent sensors, desalination, sewer plants, and the water-use group (industrial water, domestic water, tap water, desalination plant operation, river-flow stations, tap-water plants, live cameras) — plus cannot-judge status for subsurface flow, reclaimed water and live cameras (official links only). Use when asked about Taiwan water GIS, water use statistics, tap-water plants, river flow stations or desalination plants.
 ---
 
 # Taiwan Water Hub / 台灣統一水資源 GIS 圖台
@@ -14,12 +14,13 @@ cargo run --release        # http://127.0.0.1:8936
 
 ## API (see docs/API.md)
 - `GET /api/health`
-- `GET /api/sources` fifteen categories with live/snapshot/cannot_judge status
-- `GET /api/points?category=all|reservoir|water_rights|river|groundwater|subsurface|effluent|reclaimed|desalination|sewer|industrial_water|domestic_water|tap_water|desalination_plant|river_flow|tap_plant&county=&district=&q=&limit=`
+- `GET /api/sources` sixteen categories with live/snapshot/cannot_judge status
+- `GET /api/points?category=all|reservoir|water_rights|river|groundwater|subsurface|effluent|reclaimed|desalination|sewer|industrial_water|domestic_water|tap_water|desalination_plant|river_flow|tap_plant|live_camera&county=&district=&q=&limit=`
   (`all`/empty interleaves every category; response includes
   `by_category` matched statistics and bilingual `*_en` fields)
 - `GET /api/stats`, `GET /api/sewer`, `GET /api/export.csv`
 - `GET /api/wra-water?reservoir=xinshan|feitsui|shihmen|baoshan|baoshan2|baoshan_combined&metric=level|storage&county={code|zh|en}` WRA official pages: reservoir daily hydrograph (this/last year, five-year average; combined is storage only), drought early-warning date + official map (structured regional lights cannot_judge), river warning stations by county/basin (current + level1/2/3 thresholds, no timestamp), latest-water official links
+- `GET /api/live-cameras` official entry links only: tw.live/wra (WRA disaster-prevention live imagery: rivers, sluice gates, detention ponds) + tw.live portal; status cannot_judge, count 0 (not a camera count), points empty — no structured points/coordinates/streams ingested
 - `GET /api/timeseries` catalogue; `?category=reservoir&id=all|res-{id}&metric=storage_pct|water_level|effective_storage|inflow|outflow`, effluent/sewer/annual series; river/groundwater history cannot_judge
 - `GET /api/indicators` drought/flood dashboard: storage reference bands
   (unofficial), `drought.spi` SPI-1/3/6 (ERA5 reanalysis via Open-Meteo,
@@ -37,7 +38,7 @@ cargo run --release        # http://127.0.0.1:8936
 - WMS 1.3: `GET /wms?service=WMS&version=1.3.0&request=GetCapabilities|GetMap|GetFeatureInfo&layers={category}&bbox=&crs=CRS:84&format=image/svg+xml`
 
 ## Limits / 限制
-Cannot judge never means safe/normal/compliant. Subsurface flow and
+Cannot judge never means safe/normal/compliant. Live cameras are official entry links only (tw.live/wra + tw.live) with no ingested points/coordinates/streams. Subsurface flow and
 reclaimed water have no keyless feed; river-flow stations show
 locations only (realtime flow cannot be judged); industrial water is
 2020 regional aggregates (county breakdown cannot be judged);
@@ -53,7 +54,7 @@ regional lights exist only in the official map image; river-warning
 fragments have no timestamp and below_warning is never safe. Aggregate markers are
 approximate centres, not withdrawal/factory locations.
 
-無法判讀絕不代表安全/正常/合格。水利署歷線僅六座主要/合併水庫；水情燈號分區僅官方圖檔；河川水情片段無時間戳，未達警戒不代表安全。伏流/再生水無免金鑰資料；河川流量
+無法判讀絕不代表安全/正常/合格。即時影像僅官方入口連結（tw.live/wra＋tw.live），未串接點位/座標/串流，點位數 0 非影像支數。水利署歷線僅六座主要/合併水庫；水情燈號分區僅官方圖檔；河川水情片段無時間戳，未達警戒不代表安全。伏流/再生水無免金鑰資料；河川流量
 僅測站位置、即時流量無法判讀；工業用水為 2020 區域彙總、縣市拆分
 無法判讀；生活用水為 2020 縣市彙總、2 個重複縣市代碼無法判讀；
 自來水供水普及率無法判讀；海淡設計量與海淡廠實際造水量為不同資料集

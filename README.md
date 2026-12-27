@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-axum-orange.svg)](https://www.rust-lang.org/)
 
-Unified water-resources GIS for Taiwan in one Rust service: fifteen
+Unified water-resources GIS for Taiwan in one Rust service: sixteen
 categories on a MapLibre GL map with keyword / county / district /
 category search, a category-grouped list, per-category statistics and
 CSV export, plus OGC API - Features, WFS 2.0 and WMS 1.3 standard
@@ -25,7 +25,7 @@ Baoshan storage; drought early-warning publication date + official map
 image, with structured regional lights cannot-judge because they exist
 only in the image; river warning stations by county/basin with current
 level and level 1/2/3 thresholds, no fragment timestamp; latest-water
-official subpage links). English mode was full-page CJK-scanned in v1.7.0: only
+official subpage links), and live cameras (v1.9.0: official entry links only — tw.live/wra WRA disaster-prevention live imagery for rivers, sluice gates and detention ponds, plus the tw.live portal; no structured points, coordinates or streams are ingested, the category is cannot-judge with count 0, which is not a camera count). English mode was full-page CJK-scanned in v1.7.0: only
 proper nouns (plant/station names, basemap labels) and the language
 toggle remain in Chinese. "All categories" interleaves every category so the map,
 list and statistics all represent every category (fixed in v1.3.0).
@@ -45,6 +45,7 @@ curl -s "http://127.0.0.1:8936/api/points?category=tap_plant&q=plant"
 curl -s "http://127.0.0.1:8936/api/timeseries?category=reservoir&id=all&metric=storage_pct"
 curl -s http://127.0.0.1:8936/api/indicators
 curl -s "http://127.0.0.1:8936/api/wra-water?reservoir=shihmen&metric=level&county=68"
+curl -s http://127.0.0.1:8936/api/live-cameras
 curl -s http://127.0.0.1:8936/ogc/collections
 curl -s "http://127.0.0.1:8936/ogc/collections/reservoir/items?limit=5"
 curl -s "http://127.0.0.1:8936/wfs?service=WFS&version=2.0.0&request=GetCapabilities"
@@ -75,6 +76,7 @@ curl -s "http://127.0.0.1:8936/wms?service=WMS&version=1.3.0&request=GetCapabili
 | Drought early-warning lights | WRA EarlyWarning page + official map image | Live date/map; structured regional lights cannot judge |
 | River warning information | WRA RiverWarning county/basin fragments | Live stations/thresholds; no timestamp |
 | Latest water information | WRA latest-water index page | Live official subpage links |
+| Live cameras | tw.live/wra (WRA disaster-prevention live imagery: rivers, sluice gates, detention ponds) + tw.live portal, official entry links only | Cannot judge, count 0 (not a camera count); no points/coordinates/streams ingested |
 | Flood warning levels | WRA warning-level dataset (200 stations) × IoW realtime river levels | Matched by name+basin; unmatched/ambiguous/>24h-stale = cannot judge |
 
 The water-use group follows the reference catalogue at
@@ -92,7 +94,7 @@ Corp and other authorities prevail.
 
 `GET /api/health` · `GET /api/sources` ·
 `GET /api/points?category=all|…&county=&district=&q=&limit=` ·
-`GET /api/stats` · `GET /api/sewer` · `GET /api/wra-water` · `GET /api/export.csv` ·
+`GET /api/stats` · `GET /api/sewer` · `GET /api/wra-water` · `GET /api/live-cameras` · `GET /api/export.csv` ·
 OGC API - Features (`/ogc`, `/ogc/collections/{id}/items` GeoJSON) ·
 WFS 2.0 (`/wfs`, GeoJSON/GML) · WMS 1.3 (`/wms`, SVG/BMP GetMap +
 JSON GetFeatureInfo) — see
@@ -107,9 +109,9 @@ overrides. See docs/BUILD.md, SECURITY.md, docs/SIGNING.md.
 
 ## 台灣統一水資源 GIS 圖台
 
-單一 Rust axum 服務彙整十五類水資源：水庫蓄水、水權、河川水位、地下水、
+單一 Rust axum 服務彙整十六類水資源：水庫蓄水、水權、河川水位、地下水、
 伏流、放流水、再生水、海淡水、下水道污水廠，以及水資源利用類別——
-工業用水、生活用水、自來水、海水淡化廠、河川流量、自來水廠。
+工業用水、生活用水、自來水、海水淡化廠、河川流量、自來水廠、即時影像。
 MapLibre GL 地圖（縮放/拖曳/popup）、關鍵字＋縣市＋區＋類別搜尋、
 依類別分組清單、每類統計、CSV 匯出，雙語介面（英文模式僅專有名詞
 如廠名/站名保留中文）。「全部類別」以交錯排序確保地圖/清單/統計
@@ -133,6 +135,7 @@ MapLibre GL 地圖（縮放/拖曳/popup）、關鍵字＋縣市＋區＋類別�
   河川即時水位判定一/二/三級警戒或未達警戒（站名正規化＋流域消歧，
   未比對/歧義/逾 24 小時舊值標無法判讀，絕不標安全）。英文模式已全頁
   CJK 掃描，僅專有名詞（廠站名、底圖地名）與語言切換鈕保留中文。
+- 即時影像（v1.9.0）：僅官方入口連結——tw.live/wra 水利署防災即時影像（河川、水門、滯洪池）與 tw.live 總入口，新分頁開啟並標示來源；未串接結構化點位/座標/串流，類別無法判讀、點位數 0 非影像支數。
 - 伏流/再生水：未找到免金鑰資料，標無法判讀並附官方入口，絕不假造、
   絕不標示安全/正常/合格。彙總標記為約略中心，非取水/工廠位置。
 - 參考目錄舊 `data.wra.gov.tw` 連結實測失效（HTTP 000），改用

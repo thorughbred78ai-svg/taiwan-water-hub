@@ -6,27 +6,28 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 |---|---|---|
 | GET | `/` | Bilingual MapLibre UI / 雙語圖台 |
 | GET | `/api/health` | Health + version |
-| GET | `/api/sources` | Fifteen categories: live/snapshot/cannot_judge + official URL + bilingual notes |
+| GET | `/api/sources` | Sixteen categories: live/snapshot/cannot_judge + official URL + bilingual notes |
 | GET | `/api/points?category=&county=&district=&q=&limit=` | Unified points; `category=all` or empty = every category, interleaved so a truncated response still contains every category |
-| GET | `/api/stats` | Counts by category (all fifteen, incl. zero) and county |
+| GET | `/api/stats` | Counts by category (all sixteen, incl. zero) and county |
 | GET | `/api/sewer` | NLMA sewer national statistics + county coverage cannot-judge |
 | GET | `/api/export.csv` | CSV (same filters, bilingual columns) |
 | GET | `/api/timeseries` | Time-series catalogue |
 | GET | `/api/timeseries?category=reservoir&id=res-{id}\|all&metric=storage_pct` | Reservoir hourly series (~24 timestamps); also effluent STA history, sewer monthly/GHG, annual industrial/domestic/tap/desalination series. River/groundwater history = cannot_judge (latest only) |
 | GET | `/api/timeseries.csv?category=&id=&metric=` | Time series CSV |
 | GET | `/api/wra-water?reservoir=shihmen&metric=level\|storage&county=68` | WRA official pages: major-reservoir daily hydrograph (this/last year + five-year average, 365 points), drought early-warning date/map, river warning stations by county/basin, latest-water links |
+| GET | `/api/live-cameras` | Live-camera official entry links only (tw.live/wra + tw.live); status cannot_judge, count 0 (not a camera count), points empty |
 | GET | `/api/indicators` | Drought/flood dashboard: storage reference bands (unofficial), lowest reservoirs, 24h mean change, completeness, effluent staleness, `drought.spi` SPI-1/3/6 (ERA5), `flood` warning-level judgement (WRA thresholds × IoW), `measurement_distribution` |
 | GET | `/ogc` | OGC API - Features landing page (links) |
 | GET | `/ogc/conformance` | OGC conformance classes |
-| GET | `/ogc/collections` | Fifteen collections (one per category) |
+| GET | `/ogc/collections` | Sixteen collections (one per category) |
 | GET | `/ogc/collections/{id}` | Collection metadata + extent |
 | GET | `/ogc/collections/{id}/items?limit=&offset=&bbox=minLon,minLat,maxLon,maxLat&q=&county=&district=` | GeoJSON FeatureCollection, numberMatched/Returned, next/prev links |
 | GET | `/ogc/collections/{id}/items/{featureId}` | Single GeoJSON Feature |
 | GET | `/wfs?service=WFS&version=2.0.0&request=GetCapabilities\|DescribeFeatureType\|GetFeature&typeNames=waterhub:reservoir&count=&startIndex=&bbox=&outputFormat=application/geo+json` | WFS 2.0; GetFeature GeoJSON or GML (default) |
 | GET | `/wms?service=WMS&version=1.3.0&request=GetCapabilities\|GetMap\|GetFeatureInfo&layers=reservoir,river&bbox=&crs=CRS:84&width=&height=&format=image/svg+xml` | WMS 1.3 point layers; GetMap SVG/BMP, GetFeatureInfo JSON nearest feature. EPSG:4326 bbox is lat,lon per WMS 1.3; CRS:84 is lon,lat |
 
-OGC/WFS/WMS layers are the fifteen categories. Cannot-judge
-categories (subsurface, reclaimed) publish empty collections/layers;
+OGC/WFS/WMS layers are the sixteen categories. Cannot-judge
+categories (subsurface, reclaimed, live_camera) publish empty collections/layers;
 absence never means safe/normal/compliant. Features without
 coordinates have `geometry: null` and are excluded by `bbox`.
 
@@ -41,8 +42,8 @@ detail, detail_en, observed_at, source, source_en`.
 
 Categories: `reservoir, water_rights, river, groundwater, subsurface,
 effluent, reclaimed, desalination, sewer, industrial_water,
-domestic_water, tap_water, desalination_plant, river_flow, tap_plant`.
-Subsurface/reclaimed have no points (cannot judge, see sources);
+domestic_water, tap_water, desalination_plant, river_flow, tap_plant, live_camera`.
+Subsurface/reclaimed/live_camera have no points (cannot judge, see sources; live_camera official links via `/api/live-cameras`);
 river_flow points have `value: null` (flow cannot be judged);
 desalination/desalination_plant have no coordinates (list/search).
 
@@ -67,5 +68,5 @@ unmatched/ambiguous/implausible/>24h-stale = cannot judge, never safe.
 `/api/wra-water`: `reservoir_hydrograph{status,reservoir,name_zh/en,metric,unit,year,points[{mmdd,this_year,last_year,five_year_avg,is_fake}],latest,latest_non_fake,reservoirs[],official_url,data_urls[],note_zh/en}` (level m; storage million m3 converted from upstream 10k m3; combined Baoshan is storage only), `early_warning{status,published_roc_date,published_date,map_image_url,download_url,regional_status=cannot_judge,definitions[]}` (regional lights only in official image), `river_warning{status,county_code,county(_en),counties[],basins[{basin,stations[{river,station,current_level_m,level1_m,level2_m,level3_m,status,observed_at=null}]}],station_count,alert_count,cannot_judge_count}`, `latest_water{status,links[5]}`. County accepts WRA code, zh or English name; default Taoyuan (68).
 指標：SPI 為 ERA5 再分析（非氣象署官方/官方乾旱警戒），1991-2020
 基準 gamma 擬合；洪水為警戒水位比對判定，未比對/歧義/舊值無法
-判讀。類別共十五類（見上）；`category=all` 為全部類別交錯回傳；
+判讀。類別共十六類（見上，含即時影像官方入口）；`category=all` 為全部類別交錯回傳；
 無法判讀 ≠ 安全/正常/合格，限制詳見 README 與 `/api/sources` 雙語說明。
