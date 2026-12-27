@@ -6,8 +6,12 @@ HTTP-to-MCP wrapper (example not shipped/tested):
 | Suggested tool | HTTP |
 |---|---|
 | `water_sources` | `GET /api/sources` |
-| `water_points` | `GET /api/points?category=&county=&q=` |
+| `water_points` | `GET /api/points?category=all&county=&q=` |
 | `water_stats` | `GET /api/stats` |
-| `water_sewer` | `GET /api/sewer` |
 
-本專案未內建 MCP Server；請用 SKILL.md + REST API。
+Categories: reservoir, water_rights, river, groundwater, subsurface,
+effluent, reclaimed, desalination, sewer, industrial_water,
+domestic_water, tap_water, desalination_plant, river_flow, tap_plant.
+
+本專案未內建 MCP Server；請用 SKILL.md + REST API。共十五類，
+`category=all` 為全部類別；無法判讀 ≠ 安全/正常/合格。

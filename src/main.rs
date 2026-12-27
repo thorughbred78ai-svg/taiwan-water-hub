@@ -1,9 +1,11 @@
 // Taiwan Water Hub — unified water-resources GIS / 台灣統一水資源 GIS 圖台
 // Creator: HHHuang. License: MIT.
 //
-// Nine categories: reservoir storage, water rights, river level,
+// Fifteen categories: reservoir storage, water rights, river level,
 // groundwater, subsurface flow, effluent, reclaimed water, desalination,
-// sewer (public wastewater treatment plants).
+// sewer (public wastewater treatment plants), plus the v1.3.0 water-use
+// group: industrial water, domestic water, tap water, desalination
+// plants (operation), river flow stations, tap-water plants.
 // Live keyless sources probed 2026-12-27 (curl):
 //   - WRA open data reservoir status + daily operations (opendata.wra.gov.tw
 //     api/v2) HTTP 200; ArcGIS GIC_WMS layer 86 reservoir points HTTP 200.
@@ -36,6 +38,26 @@
 //     and national statistics are fetched live with cache. County
 //     sewer coverage rate is NOT in the public API (national receiver
 //     households only): shown cannot-judge, never derived.
+//   - v1.3.0 (2026-12-27): water-use group. Reference page
+//     maoredman.github.io/water_alliance_data_platform (data_resource_use)
+//     old data.wra.gov.tw JSON links probed HTTP 000 (host dead); modern
+//     equivalents traced via data.gov.tw metadata (keyless, HTTP 200):
+//     industrial source 58691 (latest approved ROC109=2020, 5 regions;
+//     58692 county/area payload returned identical to 58691 upstream,
+//     county breakdown cannot judge), domestic 58694 (latest approved
+//     2020, 22 rows, 2 duplicated county codes upstream), tap-water
+//     domestic 8316 (2025, 22 counties; DD019 coverage has no keyless
+//     dataset found = cannot judge), desalination plant operation
+//     62990 (2025, 26 plants, actual production, no coordinates),
+//     river-flow station registry 22223 (188 rows, 100 existing,
+//     TWD97 coords + English names; no keyless realtime flow found:
+//     IoW flow/riverflow/discharge endpoints return HTML, river
+//     measurements are water level only, so flow = cannot judge),
+//     Taiwan Water Corp plant list 36602 supp7.csv (487 plants, TWD97)
+//     + realtime plant quality openapi (48 plants, pH/turbidity/
+//     residual chlorine, no timestamp; ADTS.json probed HTTP 502).
+//     District English names: Chunghwa Post county/town table
+//     (data.gov.tw 5949, 371 rows) embedded as towns_en.json.
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -80,6 +102,19 @@ const SEWER_GHGI: &str = "https://scloud.nlma.gov.tw/api/StatisticsWeb/list_ghgi
 const SEWER_LIST: &str = "https://scloud.nlma.gov.tw/api/SewageInfoWeb/list";
 const SEWER_SNAPSHOT: &str = include_str!("sewer_snapshot.json");
 const SEWER_SNAPSHOT_DATE: &str = "2026-12-27";
+const INDUSTRIAL: &str = "https://opendata.wra.gov.tw/api/v2/e197b9f7-240b-44b6-bcf3-60997f966147?format=JSON&size=100000";
+const DOMESTIC: &str = "https://opendata.wra.gov.tw/api/v2/a6f34dee-05f3-48e9-9fb1-94c688609018?format=JSON&size=100000";
+const TAP_WATER: &str = "https://opendata.wra.gov.tw/api/v2/76249361-736b-449d-9d96-2c74b5013b93?format=JSON&size=100000";
+const DESAL_PLANT: &str = "https://opendata.wra.gov.tw/api/v2/0e62d2e9-e2d0-4c7d-a178-2d6a03e4ae1c?format=JSON&size=100000";
+const RIVER_FLOW: &str = "https://opendata.wra.gov.tw/api/v2/9332bd66-0213-4380-a5d5-a43e7be49255?format=JSON&size=100000";
+const TAP_PLANT_CSV: &str = "https://www.water.gov.tw/opendata/supp7.csv";
+const TAP_PLANT_RT: &str = "https://www.water.gov.tw/openapi/water-quality/realtime-plant";
+const TOWNS_EN: &str = include_str!("towns_en.json");
+/// Canonical category order (stats / All interleaving / UI).
+const CATEGORIES: &[&str] = &["reservoir","water_rights","river","groundwater",
+    "subsurface","effluent","reclaimed","desalination","sewer",
+    "industrial_water","domestic_water","tap_water","desalination_plant",
+    "river_flow","tap_plant"];
 const CACHE_TTL_SECS: u64 = 600;
 
 fn now_epoch() -> i64 {
@@ -104,8 +139,79 @@ const COUNTIES: &[(&str, &str, f64, f64)] = &[
 
 fn norm_county(s: &str) -> String {
     let mut t = s.trim().replace("臺灣省", "").replace("福建省", "").replace('台', "臺");
+    // pre-upgrade county names still present in some upstream feeds
+    t = match t.as_str() {
+        "桃園縣" => "桃園市".into(), "臺北縣" => "新北市".into(),
+        "臺中縣" => "臺中市".into(), "臺南縣" => "臺南市".into(),
+        "高雄縣" => "高雄市".into(), _ => t,
+    };
     if t.is_empty() { t = "未知".into(); }
     t
+}
+fn county_en(county: &str) -> &'static str {
+    COUNTIES.iter().find(|c| c.0 == county).map(|c| c.1).unwrap_or("")
+}
+fn county_centre(county: &str) -> Option<(f64, f64)> {
+    COUNTIES.iter().find(|c| c.0 == county).map(|c| (c.2, c.3))
+}
+/// District English name from the Chunghwa Post table (data.gov.tw
+/// 5949). Tries the exact county+district key, then upgraded-city
+/// suffix variants (鎮/鄉/市 -> 區). Empty when unknown (proper noun
+/// then stays in zh; never guessed).
+fn district_en(county: &str, district: &str) -> String {
+    use std::sync::OnceLock;
+    static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let map = MAP.get_or_init(|| serde_json::from_str(TOWNS_EN).unwrap_or_default());
+    let district = district.trim();
+    if district.is_empty() { return String::new(); }
+    if district == county { return county_en(county).to_string(); }
+    let district = &district.replace('台', "臺");
+    if let Some(v) = map.get(&format!("{county}{district}")) { return v.clone(); }
+    for suf in ["鎮", "鄉", "市"] {
+        if let Some(stem) = district.strip_suffix(suf) {
+            if let Some(v) = map.get(&format!("{county}{stem}區")) { return v.clone(); }
+        }
+    }
+    String::new()
+}
+fn unit_en(unit: &str) -> String {
+    match unit {
+        "件" => "cases".into(),
+        "萬m³" => "10k m3".into(),
+        "萬m³/年" => "10k m3/year".into(),
+        "百萬m³" => "million m3".into(),
+        "公升/人/日" => "L/person/day".into(),
+        u if u.is_ascii() => u.into(),
+        _ => String::new(),
+    }
+}
+/// TWD97 (TM2, lon0=121E, k0=0.9999, dx=250000, GRS80) -> WGS84 lat/lon.
+fn twd97_to_latlon(x: f64, y: f64) -> (f64, f64) {
+    let (a, f, k0, dx): (f64, f64, f64, f64) = (6378137.0, 1.0 / 298.257222101, 0.9999, 250000.0);
+    let lon0 = 121.0f64.to_radians();
+    let e2 = f * (2.0 - f);
+    let ep2 = e2 / (1.0 - e2);
+    let m = y / k0;
+    let mu = m / (a * (1.0 - e2 / 4.0 - 3.0 * e2.powi(2) / 64.0 - 5.0 * e2.powi(3) / 256.0));
+    let e1 = (1.0 - (1.0 - e2).sqrt()) / (1.0 + (1.0 - e2).sqrt());
+    let fp = mu + (3.0 * e1 / 2.0 - 27.0 * e1.powi(3) / 32.0) * (2.0 * mu).sin()
+        + (21.0 * e1.powi(2) / 16.0 - 55.0 * e1.powi(4) / 32.0) * (4.0 * mu).sin()
+        + (151.0 * e1.powi(3) / 96.0) * (6.0 * mu).sin()
+        + (1097.0 * e1.powi(4) / 512.0) * (8.0 * mu).sin();
+    let (sinfp, cosfp, tanfp) = (fp.sin(), fp.cos(), fp.tan());
+    let c1 = ep2 * cosfp.powi(2);
+    let t1 = tanfp.powi(2);
+    let n1 = a / (1.0 - e2 * sinfp.powi(2)).sqrt();
+    let r1 = a * (1.0 - e2) / (1.0 - e2 * sinfp.powi(2)).powf(1.5);
+    let d = (x - dx) / (n1 * k0);
+    let lat = fp - (n1 * tanfp / r1) * (d.powi(2) / 2.0
+        - (5.0 + 3.0 * t1 + 10.0 * c1 - 4.0 * c1.powi(2) - 9.0 * ep2) * d.powi(4) / 24.0
+        + (61.0 + 90.0 * t1 + 298.0 * c1 + 45.0 * t1.powi(2) - 252.0 * ep2
+            - 3.0 * c1.powi(2)) * d.powi(6) / 720.0);
+    let lon = lon0 + (d - (1.0 + 2.0 * t1 + c1) * d.powi(3) / 6.0
+        + (5.0 - 2.0 * c1 + 28.0 * t1 - 8.0 * c1.powi(2) + 8.0 * ep2
+            + 24.0 * t1.powi(2)) * d.powi(5) / 120.0) / cosfp;
+    (lat.to_degrees(), lon.to_degrees())
 }
 fn fnum(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
@@ -114,17 +220,43 @@ fn fnum(v: &Value) -> Option<f64> {
 #[derive(Clone)]
 struct App {
     cache: Arc<Mutex<HashMap<String, (Instant, String)>>>,
+    built: Arc<Mutex<Option<(Instant, Vec<Value>, Vec<Value>)>>>,
     last_activity: Arc<Mutex<Instant>>,
 }
 
 async fn curl_text(url: &str) -> Result<String, String> {
-    let out = tokio::process::Command::new("curl")
-        .args(["-sS", "-m", "40", "-A", "taiwan-water-hub/1.2 (open source; contact via GitHub)", url])
-        .output().await.map_err(|e| format!("curl spawn failed: {e}"))?;
-    if out.stdout.is_empty() {
-        return Err(format!("upstream empty response (curl exit {:?})", out.status.code()));
+    // Upstream WAF occasionally returns an empty body under parallel
+    // fetch (probed 2026-12-27): retry twice before giving up.
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 { tokio::time::sleep(Duration::from_secs(1)).await; }
+        let out = tokio::process::Command::new("curl")
+            .args(["-sS", "-m", "30", "-A", "taiwan-water-hub/1.3 (open source; contact via GitHub)", url])
+            .output().await.map_err(|e| format!("curl spawn failed: {e}"))?;
+        if out.stdout.is_empty() {
+            last_err = format!("upstream empty response (curl exit {:?})", out.status.code());
+            continue;
+        }
+        let body = String::from_utf8(out.stdout)
+            .map_err(|e| format!("upstream not utf8: {e}"))?;
+        // WAF sometimes returns a non-JSON body with HTTP 200 for JSON
+        // endpoints (probed 2026-12-27, tap-water dataset): retry
+        // instead of caching/parsing it as zero rows.
+        let expects_array = url.contains("format=JSON") || url.contains("iot.wra.gov.tw")
+            || url.contains("openapi");
+        let expects_json = expects_array || url.contains("sta.colife.org.tw");
+        let trimmed = body.trim_start();
+        if expects_array && !trimmed.starts_with('[') {
+            last_err = "upstream returned non-array body for a JSON array endpoint".into();
+            continue;
+        }
+        if expects_json && !trimmed.starts_with('[') && !trimmed.starts_with('{') {
+            last_err = "upstream returned non-JSON body for a JSON endpoint".into();
+            continue;
+        }
+        return Ok(body);
     }
-    String::from_utf8(out.stdout).map_err(|e| format!("upstream not utf8: {e}"))
+    Err(last_err)
 }
 
 /// Returns (body, stale, age_secs).
@@ -197,13 +329,25 @@ async fn fetch_cached_sewer(app: &App, url: &str, form: Option<&str>)
     }
 }
 
-fn point(id: &str, cat: &str, name: &str, county: &str, district: &str,
+fn point(id: &str, cat: &str, name: &str, county: &str, district_in: &str,
          lat: Option<f64>, lon: Option<f64>, value: Option<f64>, unit: &str,
          detail: String, observed: &str, source: &str) -> Value {
+    let district = district_in.trim();
     json!({"id":id,"category":cat,"name":name,"county":county,"district":district,
         "lat":lat,"lon":lon,"value":value,"unit":unit,
         "status": if value.is_some() {"ok"} else {"cannot_judge"},
-        "detail":detail,"observed_at":observed,"source":source})
+        "detail":detail,"observed_at":observed,"source":source,
+        "name_en":"","county_en":county_en(county),
+        "district_en":district_en(county, district),
+        "detail_en":"","source_en":"","unit_en":unit_en(unit)})
+}
+/// Attach English fields. name_en stays empty for proper nouns
+/// (plant/station names), which the UI then shows as-is in EN mode.
+fn en(mut p: Value, name_en: &str, detail_en: String, source_en: &str) -> Value {
+    p["name_en"] = json!(name_en);
+    p["detail_en"] = json!(detail_en);
+    p["source_en"] = json!(source_en);
+    p
 }
 
 /// Parse STA SensorThings wastewater-discharge Datastreams into points.
@@ -222,14 +366,16 @@ fn parse_effluent(body: &str) -> Vec<Value> {
         let val = obs.and_then(|o| fnum(&o["result"]));
         let when = obs.and_then(|o| o["phenomenonTime"].as_str()).unwrap_or("");
         let unit = r["unitOfMeasurement"]["symbol"].as_str().unwrap_or("m3");
-        out.push(point(
+        out.push(en(point(
             &format!("eff-{}", r["@iot.id"].as_i64().unwrap_or(0)),
             "effluent", name, "", "", lat, lon, val, unit,
             format!("污水放水量感測器最新值（量測時間見 observed_at，部分測站較舊）；{} {}；縣市/區未提供，不推測；放水量不等於放流水水質合格",
                 props["authority_type"].as_str().unwrap_or(""),
                 props["authority"].as_str().unwrap_or("")),
             when,
-            "國網中心 CKAN wra04 污水放水量感測器 / STA 水資源物聯網（國土管理署）"));
+            "國網中心 CKAN wra04 污水放水量感測器 / STA 水資源物聯網（國土管理署）"), "",
+            "Latest wastewater-discharge sensor value (see observed_at; some stations are older); authority names are proper nouns shown in zh mode; county/district not provided, not guessed; discharge volume is not effluent-quality compliance".into(),
+            "NCHC CKAN wra04 wastewater-discharge sensors / STA SensorThings (NLMA)"));
     }
     out
 }
@@ -247,7 +393,7 @@ fn parse_desal(body: &str) -> (Vec<Value>, String) {
         if r["year"].as_str() != Some(latest.as_str()) { continue; }
         let name = r["productionplant"].as_str().unwrap_or("");
         if name.is_empty() { continue; }
-        out.push(point(
+        out.push(en(point(
             &format!("desal-{latest}-{name}"), "desalination", name, "", "",
             None, None, fnum(&r["designedcapacity"]), "",
             format!("設計出水量（資料集未標單位；部分廠名標示 CMD 且數值一致）；{}年報，非即時產水；技術 {}；營運 {}；完工 {}；用水標的 {}；備註 {}；無座標欄位，無法上圖，僅清單搜尋",
@@ -258,7 +404,9 @@ fn parse_desal(body: &str) -> (Vec<Value>, String) {
                 r["waterconsumption"].as_str().unwrap_or(""),
                 r["remarks"].as_str().unwrap_or("")),
             &latest,
-            "水利署開放資料 現有海水淡化廠概況（data.gov.tw 139023 年報）"));
+            "水利署開放資料 現有海水淡化廠概況（data.gov.tw 139023 年報）"), "",
+            format!("Designed capacity (unit not stated in the dataset; some plant names state CMD with matching values); {latest} annual report, not realtime production; technology/operator/completion/purpose/remarks are proper nouns shown in zh mode; no coordinate field, cannot be mapped, list/search only"),
+            "WRA open data: existing desalination plants (data.gov.tw 139023, annual)"));
     }
     (out, latest)
 }
@@ -333,7 +481,7 @@ fn parse_sewer(list_body: Option<&str>) -> (Vec<Value>, bool) {
                                   d.and_then(|r| snum(&r["lon"])));
         let swapped = matches!((lat, lon), (Some(a), Some(b)) if a > 90.0 && b < 90.0);
         if swapped { std::mem::swap(&mut lat, &mut lon); }
-        out.push(point(
+        out.push(en(point(
             &format!("sewer-{}", d.and_then(|r| r["id"].as_str()).unwrap_or(name)),
             "sewer", name, &norm_county(county), get("district"),
             lat, lon,
@@ -344,9 +492,353 @@ fn parse_sewer(list_body: Option<&str>) -> (Vec<Value>, bool) {
                 if *guide { "有" } else { "無/未標示" },
                 SEWER_SNAPSHOT_DATE) + if swapped { "；官方經緯度欄位互換，已正規化" } else { "" },
             SEWER_SNAPSHOT_DATE,
-            "國土管理署公共污水處理廠智慧管理雲平台 scloud.nlma.gov.tw"));
+            "國土管理署公共污水處理廠智慧管理雲平台 scloud.nlma.gov.tw"), "",
+            format!("Public wastewater treatment plant; value is the (full build-out) design average flow in CMD, not actual flow or effluent quality; coordinates/design values are the {SEWER_SNAPSHOT_DATE} snapshot, roster and national statistics are live; county coverage rate is not in the public API = cannot judge; address/process/guide are proper nouns shown in zh mode"),
+            "NLMA public wastewater plant smart-management cloud scloud.nlma.gov.tw"));
     }
     (out, live)
+}
+
+// ---- v1.3.0 water-use group parsers ----
+
+fn latest_approved(rows: &[Value]) -> Option<i64> {
+    rows.iter().filter(|r| r["status"].as_str() == Some("2"))
+        .filter_map(|r| r["year"].as_str().and_then(|y| y.parse::<i64>().ok())).max()
+}
+
+/// Industrial water by region (data.gov.tw 58691): latest approved
+/// year only. Markers are approximate region centres, never plants.
+/// The county/area dataset 58692 returned an identical payload to
+/// 58691 when probed 2026-12-27, so no county breakdown is shown.
+fn parse_industrial(body: &str) -> (Vec<Value>, String) {
+    let mut out = Vec::new();
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(body) else {
+        return (out, String::new());
+    };
+    let Some(roc) = latest_approved(&rows) else { return (out, String::new()) };
+    let greg = (roc + 1911).to_string();
+    for r in &rows {
+        if r["status"].as_str() != Some("2")
+            || r["year"].as_str().and_then(|y| y.parse::<i64>().ok()) != Some(roc) { continue; }
+        let (zh, en_name, lat, lon) = match r["area"].as_str().unwrap_or("") {
+            "1" => ("北部", "Northern", 25.05, 121.35),
+            "2" => ("中部", "Central", 24.15, 120.85),
+            "3" => ("南部", "Southern", 23.05, 120.35),
+            "4" => ("東部", "Eastern", 23.90, 121.35),
+            _ => ("其他（含離島）", "Other (incl. offshore islands)", 24.20, 119.60),
+        };
+        out.push(en(point(&format!("ind-{greg}-{}", r["area"].as_str().unwrap_or("")),
+            "industrial_water", &format!("{zh}工業用水（區域彙總）"), "", "",
+            Some(lat), Some(lon), fnum(&r["totalconsumptionofwater"]), "百萬m³",
+            format!("{greg} 年（民國{roc}年）工業用水總量；自行取水 {} 百萬m³、自來水 {} 百萬m³；年度統計估算、非即時；標記為區域約略中心，非工廠位置；縣市別工業用水/面積資料集（58692）實測回傳與來源統計相同內容，縣市拆分無法判讀",
+                r["selfintakeconsumptionofwater"].as_str().unwrap_or("無法判讀"),
+                r["tapconsumptionofwater"].as_str().unwrap_or("無法判讀")),
+            &greg, "水利署開放資料 工業用水量來源統計（data.gov.tw 58691 年報）"),
+            &format!("{en_name} industrial water use (regional aggregate)"),
+            format!("{greg} (ROC {roc}) total industrial water use; self-intake {} million m3, tap water {} million m3; annual statistical estimate, not realtime; marker is an approximate region centre, not a factory; the county/area dataset (58692) returned a payload identical to the source dataset when probed, so the county breakdown cannot be judged",
+                r["selfintakeconsumptionofwater"].as_str().unwrap_or("cannot judge"),
+                r["tapconsumptionofwater"].as_str().unwrap_or("cannot judge")),
+            "WRA open data: industrial water use by source (data.gov.tw 58691, annual)"));
+    }
+    (out, greg)
+}
+
+const COUNTY_CODES: &[(&str, &str)] = &[
+    ("10017","基隆市"),("63000","臺北市"),("65000","新北市"),("68000","桃園市"),
+    ("10018","新竹市"),("10004","新竹縣"),("10005","苗栗縣"),("66000","臺中市"),
+    ("10007","彰化縣"),("10008","南投縣"),("10009","雲林縣"),("10020","嘉義市"),
+    ("10010","嘉義縣"),("67000","臺南市"),("64000","高雄市"),("10013","屏東縣"),
+    ("10002","宜蘭縣"),("10015","花蓮縣"),("10014","臺東縣"),("10016","澎湖縣"),
+    ("09020","金門縣"),("09007","連江縣"),
+];
+
+/// Domestic water by county (data.gov.tw 58694): latest approved
+/// year. Two county codes are duplicated upstream in that year
+/// (10015 and 09020 each appear twice): those rows keep an empty
+/// county and no marker — the county is cannot-judge, not inferred
+/// from population.
+fn parse_domestic(body: &str) -> (Vec<Value>, String) {
+    let mut out = Vec::new();
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(body) else {
+        return (out, String::new());
+    };
+    let Some(roc) = latest_approved(&rows) else { return (out, String::new()) };
+    let greg = (roc + 1911).to_string();
+    let sel: Vec<&Value> = rows.iter().filter(|r| r["status"].as_str() == Some("2")
+        && r["year"].as_str().and_then(|y| y.parse::<i64>().ok()) == Some(roc)).collect();
+    let mut code_count: HashMap<&str, usize> = HashMap::new();
+    for r in &sel { *code_count.entry(r["countycode"].as_str().unwrap_or("")).or_default() += 1; }
+    for r in sel {
+        let code = r["countycode"].as_str().unwrap_or("");
+        let dup = code_count.get(code).copied().unwrap_or(0) > 1;
+        let county = if dup { "" } else {
+            COUNTY_CODES.iter().find(|c| c.0 == code).map(|c| c.1).unwrap_or("")
+        };
+        let (lat, lon) = county_centre(county).map(|(a, b)| (Some(a), Some(b)))
+            .unwrap_or((None, None));
+        let daily = fnum(&r["thedailydomesticconsumptionofwaterperpersonn"]);
+        let name = if county.is_empty() {
+            format!("生活用水彙總（縣市代碼 {code} 上游重複，縣市無法判讀）")
+        } else { format!("{county}生活用水") };
+        let name_en = if county.is_empty() {
+            format!("Domestic water aggregate (duplicate upstream county code {code}; county cannot be judged)")
+        } else { format!("{} domestic water", county_en(county)) };
+        out.push(en(point(&format!("dom-{greg}-{}-{}", code,
+                r["serialnumber"].as_str().unwrap_or("")),
+            "domestic_water", &name, county, "", lat, lon, daily, "公升/人/日",
+            format!("{greg} 年（民國{roc}年）每人每日生活總用水量；自來水年用水量 {} 千m³、自行取水 {} 千m³；自來水供水人口 {}、總生活用水人口 {}；年度統計估算、非即時；標記為縣市約略中心{}",
+                r["tapconsumptionofwater"].as_str().unwrap_or("無法判讀"),
+                r["selfintakeconsumptionofwater"].as_str().unwrap_or("無法判讀"),
+                r["tapwaterpopulationserved"].as_str().unwrap_or("無法判讀"),
+                r["totalpopulation"].as_str().unwrap_or("無法判讀"),
+                if dup { "；本列縣市代碼與另一列重複（上游資料），縣市無法判讀、不上圖" } else { "" }),
+            &greg, "水利署開放資料 生活用水量統計（data.gov.tw 58694 年報）"),
+            &name_en,
+            format!("{greg} (ROC {roc}) total domestic water use per person per day; tap-water use {} x1000 m3/year, self-intake {} x1000 m3/year; tap-water population served {}, total domestic population {}; annual statistical estimate, not realtime; marker is an approximate county centre{}",
+                r["tapconsumptionofwater"].as_str().unwrap_or("cannot judge"),
+                r["selfintakeconsumptionofwater"].as_str().unwrap_or("cannot judge"),
+                r["tapwaterpopulationserved"].as_str().unwrap_or("cannot judge"),
+                r["totalpopulation"].as_str().unwrap_or("cannot judge"),
+                if dup { "; this row's county code duplicates another row upstream, so the county cannot be judged and it is not mapped" } else { "" }),
+            "WRA open data: domestic water use statistics (data.gov.tw 58694, annual)"));
+    }
+    (out, greg)
+}
+
+/// Tap water by county (data.gov.tw 8316, DD018): latest year,
+/// per-capita daily domestic tap-water use. Supply coverage
+/// (DD019) has no keyless dataset found: cannot judge, noted.
+fn parse_tap_water(body: &str) -> (Vec<Value>, String) {
+    let mut out = Vec::new();
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(body) else {
+        return (out, String::new());
+    };
+    let latest = rows.iter().filter_map(|r| r["year"].as_str()).max().unwrap_or("").to_string();
+    for r in &rows {
+        if r["year"].as_str() != Some(latest.as_str()) { continue; }
+        let county = norm_county(r["executingunit"].as_str().unwrap_or(""));
+        let (lat, lon) = county_centre(&county).map(|(a, b)| (Some(a), Some(b)))
+            .unwrap_or((None, None));
+        let daily = fnum(&r["thedailydomesticconsumptionofwaterperperson"])
+            .map(|v| (v * 10.0).round() / 10.0);
+        out.push(en(point(&format!("tap-{latest}-{county}"), "tap_water",
+            &format!("{county}自來水生活用水"), &county, "", lat, lon,
+            daily, "公升/人/日",
+            format!("{latest} 年每人每日自來水生活用水量；年生活用水量 {} m³、年中供水人數 {}；年報、非即時；標記為縣市約略中心；自來水供水普及率（DD019）未找到免金鑰資料集，普及率無法判讀",
+                r["consumptionofwater"].as_str().unwrap_or("無法判讀"),
+                r["populationserved"].as_str().unwrap_or("無法判讀")),
+            &latest, "水利署開放資料 自來水生活用水量統計（data.gov.tw 8316 年報）"),
+            &format!("{} tap-water domestic use", county_en(&county)),
+            format!("{latest} tap-water domestic use per person per day; annual domestic consumption {} m3, mid-year population served {}; annual report, not realtime; marker is an approximate county centre; tap-water supply coverage (DD019) has no keyless dataset found, so coverage cannot be judged",
+                r["consumptionofwater"].as_str().unwrap_or("cannot judge"),
+                r["populationserved"].as_str().unwrap_or("cannot judge")),
+            "WRA open data: tap-water domestic consumption (data.gov.tw 8316, annual)"));
+    }
+    (out, latest)
+}
+
+/// Desalination plant operation (data.gov.tw 62990, DD020): latest
+/// year actual production. No coordinates: list/search only.
+fn parse_desal_plant(body: &str) -> (Vec<Value>, String) {
+    let mut out = Vec::new();
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(body) else {
+        return (out, String::new());
+    };
+    let latest = rows.iter().filter_map(|r| r["year"].as_str()).max().unwrap_or("").to_string();
+    for r in &rows {
+        if r["year"].as_str() != Some(latest.as_str()) { continue; }
+        let name = r["produntionplant"].as_str().unwrap_or("");
+        if name.is_empty() { continue; }
+        out.push(en(point(&format!("desalp-{latest}-{name}"), "desalination_plant",
+            name, "", "", None, None, fnum(&r["actualwaterrelease"]), "萬m³/年",
+            format!("{latest} 年實際造水量；實際營運 {} 日、海水取水量 {} 萬m³、濃鹽水排放量 {} 萬m³；年報實際值（與海淡水類別之設計出水量不同）、非即時；無座標欄位，無法上圖，僅清單搜尋；備註 {}",
+                r["actualoperationtime"].as_str().unwrap_or("無法判讀"),
+                r["seawaterintakecapacity"].as_str().unwrap_or("無法判讀"),
+                r["outletcapacityofdensesalinewater"].as_str().unwrap_or("無法判讀"),
+                r["remarks"].as_str().unwrap_or("")),
+            &latest, "水利署開放資料 海水淡化廠營運概況（data.gov.tw 62990 年報）"), "",
+            format!("{latest} actual water production; operated {} days, seawater intake {} x10k m3, brine discharge {} x10k m3; annual actuals (different from the designed capacity in the desalination category), not realtime; no coordinate field, cannot be mapped, list/search only; remarks are proper nouns shown in zh mode",
+                r["actualoperationtime"].as_str().unwrap_or("cannot judge"),
+                r["seawaterintakecapacity"].as_str().unwrap_or("cannot judge"),
+                r["outletcapacityofdensesalinewater"].as_str().unwrap_or("cannot judge")),
+            "WRA open data: desalination plant operation (data.gov.tw 62990, annual)"));
+    }
+    (out, latest)
+}
+
+/// River-flow station registry (data.gov.tw 22223, DD026): existing
+/// stations only (abolished excluded and counted in the source
+/// note). The registry has locations (TWD97) and English names but
+/// no flow values, and no keyless realtime flow feed was found:
+/// flow itself is cannot-judge (value null), never derived from
+/// water level.
+fn parse_river_flow(body: &str) -> (Vec<Value>, usize) {
+    let mut out = Vec::new();
+    let mut abolished = 0usize;
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(body) else {
+        return (out, 0);
+    };
+    for r in &rows {
+        if r["observationstatus"].as_str() != Some("現存") { abolished += 1; continue; }
+        let name = r["observatoryname"].as_str().unwrap_or("");
+        if name.is_empty() { continue; }
+        let xy: Vec<f64> = r["locationbytwd97_xy"].as_str().unwrap_or("")
+            .split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let (lat, lon) = if xy.len() == 2 {
+            let (a, b) = twd97_to_latlon(xy[0], xy[1]); (Some(a), Some(b))
+        } else { (None, None) };
+        // county/district from the station address prefix, if present
+        let addr = norm_county(r["locationaddress"].as_str().unwrap_or(""));
+        let mut county = ""; let mut district = String::new();
+        for (zh, _, _, _) in COUNTIES {
+            if let Some(rest) = addr.strip_prefix(zh) {
+                county = zh;
+                let end = rest.find(['區', '鄉', '鎮', '市'])
+                    .map(|i| i + '區'.len_utf8()).unwrap_or(0);
+                if end > 0 && end <= 12 { district = rest[..end].to_string(); }
+                break;
+            }
+        }
+        out.push(en(point(
+            &format!("flow-{}", r["observatoryidentifier"].as_str().unwrap_or(name)),
+            "river_flow", name, county, &district, lat, lon, None, "m3/s",
+            format!("河川流量測站（現存站）；即時流量未找到免金鑰資料，流量無法判讀（不由水位推算）；河川 {}；集水區面積 {} km²；觀測項目代碼 {}；站址 {}；座標由 TWD97 轉換",
+                r["rivername"].as_str().unwrap_or("未提供"),
+                r["watershedarea"].as_str().unwrap_or("未提供"),
+                r["obervationitems"].as_str().unwrap_or(""),
+                r["locationaddress"].as_str().unwrap_or("未提供")),
+            "", "水利署開放資料 河川流量測站站況（data.gov.tw 22223）"),
+            r["englishname"].as_str().unwrap_or(""),
+            format!("River-flow station (existing); no keyless realtime flow feed found, so flow cannot be judged (not derived from water level); river {}; watershed area {} km2; observation-item codes {}; address {}; coordinates converted from TWD97",
+                r["englishrivername"].as_str().unwrap_or("not provided"),
+                r["watershedarea"].as_str().unwrap_or("not provided"),
+                r["obervationitems"].as_str().unwrap_or(""),
+                r["englishaddress"].as_str().unwrap_or("not provided")),
+            "WRA open data: river-flow station registry (data.gov.tw 22223)"));
+    }
+    (out, abolished)
+}
+
+/// Minimal RFC4180 CSV parser (quoted fields may contain commas
+/// and newlines — supp7.csv has multiline service-area fields).
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') { field.push('"'); chars.next(); }
+                else { in_quotes = false; }
+            } else { field.push(c); }
+        } else {
+            match c {
+                '"' if field.is_empty() => in_quotes = true,
+                ',' => { row.push(std::mem::take(&mut field)); }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    if row.iter().any(|f| !f.trim().is_empty()) { rows.push(row); }
+                    row = Vec::new();
+                }
+                '\r' => {}
+                _ => field.push(c),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        if row.iter().any(|f| !f.trim().is_empty()) { rows.push(row); }
+    }
+    rows
+}
+
+/// Tap-water plants: Taiwan Water Corp plant list (data.gov.tw
+/// 36602, supp7.csv, TWD97) union realtime plant quality (48
+/// plants, no timestamp in feed). Value = turbidity (NTU) where
+/// the realtime feed covers the plant; otherwise cannot-judge
+/// quality (plant location is still shown). County/district are
+/// not in either feed and are not inferred from coordinates.
+fn parse_tap_plant(csv: &str, realtime: Option<&str>) -> Vec<Value> {
+    let mut rt: HashMap<String, Value> = HashMap::new();
+    if let Some(b) = realtime {
+        if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(b) {
+            for r in rows {
+                if let Some(n) = r["station_name"].as_str() {
+                    rt.insert(n.to_string(), r.clone());
+                }
+            }
+        }
+    }
+    let rows = parse_csv(csv);
+    let mut name_count: HashMap<String, usize> = HashMap::new();
+    for parts in rows.iter().skip(1) {
+        if parts.len() >= 6 { *name_count.entry(parts[1].trim().to_string()).or_default() += 1; }
+    }
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (i, parts) in rows.into_iter().enumerate() {
+        if i == 0 || parts.len() < 6 { continue; }
+        let (zone, name) = (parts[0].trim(), parts[1].trim());
+        if name.is_empty() { continue; }
+        let (x, y) = (parts[2].trim().parse::<f64>(), parts[3].trim().parse::<f64>());
+        let (lat, lon) = match (x, y) {
+            (Ok(x), Ok(y)) => { let (a, b) = twd97_to_latlon(x, y); (Some(a), Some(b)) }
+            _ => (None, None),
+        };
+        let area = parts[4..parts.len() - 1].join(",");
+        let raw = parts[parts.len() - 1].trim();
+        // Same plant name in two district offices: a name-only
+        // realtime join would be ambiguous, so do not attach it.
+        let unique = name_count.get(name).copied().unwrap_or(0) == 1;
+        if unique { seen.push(name.to_string()); }
+        out.push(tap_plant_point(name, zone, lat, lon, &area, raw,
+            if unique { rt.get(name) } else { None }));
+    }
+    // realtime-only plants (not in the plant list): use feed coords
+    for (name, r) in &rt {
+        if seen.iter().any(|n| n == name) { continue; }
+        out.push(tap_plant_point(name, "", fnum(&r["latitude"]), fnum(&r["longitude"]),
+            "", "", Some(r)));
+    }
+    out
+}
+
+fn tap_plant_point(name: &str, zone: &str, lat: Option<f64>, lon: Option<f64>,
+                   area: &str, raw: &str, rt: Option<&Value>) -> Value {
+    let turb = rt.and_then(|r| fnum(&r["turbidity(NTU)"]));
+    let coord_zh = if lat.is_some() { "座標由 TWD97 轉換或即時 feed 提供" }
+        else { "座標未提供，無法上圖，僅清單搜尋" };
+    let coord_en = if lat.is_some() { "coordinates converted from TWD97 or from the realtime feed" }
+        else { "no coordinates provided, cannot be mapped, list/search only" };
+    let (detail, detail_en) = match rt {
+        Some(r) => (
+            format!("自來水淨水場{}；即時產水水質：濁度 {} NTU、pH {}、自由有效餘氯 {} mg/L（台水即時 feed 未附時間戳，無法判讀新鮮度；水質值非出水量）；主要供水轄區 {}；原水來源 {}；{coord_zh}；縣市/區欄位未提供，不由座標推測",
+                if zone.is_empty() { String::new() } else { format!("（第{zone}區處）") },
+                r["turbidity(NTU)"].as_str().unwrap_or("無法判讀"),
+                r["pH_value"].as_str().unwrap_or("無法判讀"),
+                r["residual_chlorine(mg/L)"].as_str().unwrap_or("無法判讀"),
+                if area.is_empty() { "未提供" } else { area },
+                if raw.is_empty() { "未提供" } else { raw }),
+            format!("Tap-water treatment plant{}; realtime produced-water quality: turbidity {} NTU, pH {}, residual chlorine {} mg/L (the realtime feed carries no timestamp, so freshness cannot be judged; quality values are not output volume); service area and raw-water source are proper nouns shown in zh mode; {coord_en}; county/district not provided and not inferred from coordinates",
+                if zone.is_empty() { String::new() } else { format!(" (district office {zone})") },
+                r["turbidity(NTU)"].as_str().unwrap_or("cannot judge"),
+                r["pH_value"].as_str().unwrap_or("cannot judge"),
+                r["residual_chlorine(mg/L)"].as_str().unwrap_or("cannot judge"))),
+        None => (
+            format!("自來水淨水場{}；主要供水轄區 {}；原水來源 {}；{coord_zh}；本廠不在台水即時水質 feed（48 廠）內，或同名廠重複致即時值對應無法判讀；即時水質無法判讀；縣市/區欄位未提供，不由座標推測",
+                if zone.is_empty() { String::new() } else { format!("（第{zone}區處）") },
+                if area.is_empty() { "未提供" } else { area },
+                if raw.is_empty() { "未提供" } else { raw }),
+            format!("Tap-water treatment plant{}; service area and raw-water source are proper nouns shown in zh mode; {coord_en}; this plant is not in the realtime quality feed (48 plants), or its name duplicates another plant so the realtime match cannot be judged; realtime quality cannot be judged; county/district not provided and not inferred from coordinates",
+                if zone.is_empty() { String::new() } else { format!(" (district office {zone})") })),
+    };
+    en(point(&format!("tplant-{zone}-{name}"), "tap_plant", name, "", "",
+        lat, lon, turb, "NTU", detail, "",
+        "台灣自來水公司供水轄區資訊（data.gov.tw 36602）+ 產水監控即時水質"),
+        "", detail_en,
+        "Taiwan Water Corp supply-area plant list (data.gov.tw 36602) + realtime produced-water quality")
 }
 
 async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
@@ -391,6 +883,7 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
                 if let Some(feats) = v["features"].as_array() {
                     for f in feats {
                         let p = &f["properties"]; let g = &f["geometry"]["coordinates"];
+                        if p["RES_NAME"].as_str().unwrap_or("").trim().is_empty() { continue; }
                         let id = p["COMPARE_ID"].as_i64().map(|i| i.to_string()).unwrap_or_default();
                         let st = latest.get(&id);
                         let eff = st.and_then(|r| fnum(&r["effectivewaterstoragecapacity"]));
@@ -399,7 +892,7 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
                             _ => None,
                         };
                         let lvl = st.and_then(|r| fnum(&r["waterlevel"]));
-                        pts.push(point(&format!("res-{id}"), "reservoir",
+                        pts.push(en(point(&format!("res-{id}"), "reservoir",
                             p["RES_NAME"].as_str().unwrap_or(""),
                             &norm_county(p["COUNTY"].as_str().unwrap_or("")),
                             p["TOWN_NA"].as_str().unwrap_or(""),
@@ -410,7 +903,13 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
                                 eff.map(|x| x.to_string()).unwrap_or_else(|| "無法判讀".into()),
                                 cap.get(&id).map(|x| x.to_string()).unwrap_or_else(|| "無法判讀".into())),
                             st.and_then(|r| r["observationtime"].as_str()).unwrap_or(""),
-                            "水利署開放資料水庫水情/營運 + ArcGIS GIC_WMS 圖層86"));
+                            "水利署開放資料水庫水情/營運 + ArcGIS GIC_WMS 圖層86"),
+                            p["ENG_NAME"].as_str().unwrap_or(""),
+                            format!("Storage rate = effective storage / capacity; water level {} m; effective storage {} x10k m3; capacity {} x10k m3; managing agency is a proper noun shown in zh mode; missing rate = cannot judge",
+                                lvl.map(|x| x.to_string()).unwrap_or_else(|| "cannot judge".into()),
+                                eff.map(|x| x.to_string()).unwrap_or_else(|| "cannot judge".into()),
+                                cap.get(&id).map(|x| x.to_string()).unwrap_or_else(|| "cannot judge".into())),
+                            "WRA open-data reservoir status/operations + ArcGIS GIC_WMS layer 86"));
                         n += 1;
                     }
                 }
@@ -440,13 +939,16 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
                     snap = format!("{}-{}", r["statisticsyear"].as_str().unwrap_or(""),
                                    r["statisticsmonth"].as_str().unwrap_or(""));
                 }
-                for (zh, _en, lat, lon) in COUNTIES {
+                for (zh, cen, lat, lon) in COUNTIES {
                     if let Some((cnt, vol)) = agg.get(*zh) {
-                        pts.push(point(&format!("wr-{zh}"), "water_rights",
+                        pts.push(en(point(&format!("wr-{zh}"), "water_rights",
                             &format!("{zh}水權彙總"), zh, "", Some(*lat), Some(*lon),
                             Some(*cnt as f64), "件",
                             format!("中央主管機關有效水權 {cnt} 件；年登記引用水量約 {:.2} 億m³（登記量非實際耗水；標記為縣市約略中心，非取水位置）", vol / 1e8),
-                            &snap, "水利署開放資料 中央主管機關有效水權（月快照）"));
+                            &snap, "水利署開放資料 中央主管機關有效水權（月快照）"),
+                            &format!("{cen} water-rights aggregate"),
+                            format!("{cnt} valid central-authority water rights; registered annual withdrawal about {:.2} x100M m3 (registered volume is not actual consumption; marker is an approximate county centre, not a withdrawal location)", vol / 1e8),
+                            "WRA open data: valid central-authority water rights (monthly snapshot)"));
                         n += 1;
                     }
                 }
@@ -460,7 +962,7 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
         "Central-authority valid rights monthly snapshot, county aggregate only; no holder data", err);
 
     // 3 river + 4 groundwater: IoW realtime
-    for (cat, zh, en, url) in [
+    for (cat, zh, en_name, url) in [
         ("river","河川水位","River level", IOW_RIVER),
         ("groundwater","地下水","Groundwater", IOW_GW),
     ] {
@@ -470,7 +972,7 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
                 if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(&b) {
                     for s in &a {
                         let m = s["Measurements"].as_array().and_then(|x| x.first());
-                        pts.push(point(
+                        pts.push(en(point(
                             &format!("{cat}-{}", s["StationId"].as_str().unwrap_or("")),
                             cat, s["Name"].as_str().unwrap_or(""),
                             &norm_county(s["CountyName"].as_str().unwrap_or("")),
@@ -481,14 +983,16 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
                             format!("{}；管理單位 {}", s["BasinName"].as_str().unwrap_or(""),
                                     s["AdminName"].as_str().unwrap_or("")),
                             m.and_then(|m| m["TimeStamp"].as_str()).unwrap_or(""),
-                            "水利署水資源物聯網 IoW"));
+                            "水利署水資源物聯網 IoW"), "",
+                            "Basin and managing-agency names are proper nouns shown in zh mode; missing measurement = cannot judge, not safe".into(),
+                            "WRA Water Resources IoT (IoW)"));
                         n += 1;
                     }
                 }
             }
             Err(e) => err = Some(e),
         }
-        src(cat, zh, en, if n>0 {"live"} else {"cannot_judge"}, n,
+        src(cat, zh, en_name, if n>0 {"live"} else {"cannot_judge"}, n,
             "https://iot.wra.gov.tw/",
             "IoW 免金鑰即時測站；無量測值標無法判讀，不代表安全",
             "Keyless IoW realtime stations; missing value = cannot judge, not safe", err);
@@ -549,7 +1053,80 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
         if sewer_live {"live"} else if n>0 {"snapshot"} else {"cannot_judge"}, n,
         "https://scloud.nlma.gov.tw/web", &note_zh, &note_en, err);
 
-    // 8-9 no keyless feed found: official entry + cannot judge.
+    // 8-13 water-use group (v1.3.0): fetched in parallel, keyless.
+    // Reference page old data.wra.gov.tw links are dead (HTTP 000);
+    // these are the modern data.gov.tw-traced equivalents.
+    let (ind_b, dom_b, tap_b, desp_b, flow_b, tplant_csv, tplant_rt) = tokio::join!(
+        fetch_cached(app, INDUSTRIAL), fetch_cached(app, DOMESTIC),
+        fetch_cached(app, TAP_WATER), fetch_cached(app, DESAL_PLANT),
+        fetch_cached(app, RIVER_FLOW), fetch_cached(app, TAP_PLANT_CSV),
+        fetch_cached(app, TAP_PLANT_RT));
+    let mut n = 0usize; let mut err = None; let mut yr = String::new();
+    match &ind_b {
+        Ok((b, _, _)) => { let (rows, y) = parse_industrial(b); n = rows.len(); yr = y; pts.extend(rows); }
+        Err(e) => err = Some(e.clone()),
+    }
+    src("industrial_water","工業用水","Industrial water use",
+        if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://data.gov.tw/dataset/58691",
+        &format!("水利署工業用水量來源統計（參考頁 DD008）最新核定 {yr} 年、5 區域彙總，年度估算非即時；縣市別工業用水與工業面積（DD009/58692）實測回傳與來源統計相同內容，縣市拆分無法判讀；舊 data.wra.gov.tw 連結已失效（HTTP 000）"),
+        &format!("WRA industrial water use by source (reference DD008), latest approved year {yr}, 5 regional aggregates; annual estimate, not realtime; the county/area dataset (DD009/58692) returned a payload identical to the source dataset when probed, so the county breakdown cannot be judged; the old data.wra.gov.tw links are dead (HTTP 000)"), err);
+    let mut n = 0usize; let mut err = None; let mut yr = String::new();
+    match &dom_b {
+        Ok((b, _, _)) => { let (rows, y) = parse_domestic(b); n = rows.len(); yr = y; pts.extend(rows); }
+        Err(e) => err = Some(e.clone()),
+    }
+    src("domestic_water","生活用水","Domestic water use",
+        if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://data.gov.tw/dataset/58694",
+        &format!("水利署生活用水量統計（DD010）最新核定 {yr} 年縣市彙總（每人每日生活總用水量），年度估算非即時、資料較舊請注意；該年 2 個縣市代碼上游重複，對應列縣市無法判讀、不上圖"),
+        &format!("WRA domestic water use statistics (DD010), latest approved year {yr} by county (total domestic use per person per day); annual estimate, not realtime, and dated; two county codes are duplicated upstream that year, so those rows' counties cannot be judged and they are not mapped"), err);
+    let mut n = 0usize; let mut err = None; let mut yr = String::new();
+    match &tap_b {
+        Ok((b, _, _)) => { let (rows, y) = parse_tap_water(b); n = rows.len(); yr = y; pts.extend(rows); }
+        Err(e) => err = Some(e.clone()),
+    }
+    src("tap_water","自來水","Tap water",
+        if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://data.gov.tw/dataset/8316",
+        &format!("自來水生活用水量統計（DD018）{yr} 年 22 縣市每人每日用水量，年報非即時；自來水供水普及率（DD019）與每月售水量（DD021，舊資料集 16932 已下架）未找到免金鑰資料集，普及率/月售水量無法判讀，請查水利署統計"),
+        &format!("Tap-water domestic consumption (DD018), {yr}, 22 counties, per person per day; annual, not realtime; supply coverage (DD019) and monthly sales (DD021, former dataset 16932 removed) have no keyless dataset found, so coverage/monthly sales cannot be judged"), err);
+    let mut n = 0usize; let mut err = None; let mut yr = String::new();
+    match &desp_b {
+        Ok((b, _, _)) => { let (rows, y) = parse_desal_plant(b); n = rows.len(); yr = y; pts.extend(rows); }
+        Err(e) => err = Some(e.clone()),
+    }
+    src("desalination_plant","海水淡化廠","Desalination plants (operation)",
+        if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://data.gov.tw/dataset/62990",
+        &format!("海水淡化廠營運概況（DD020）{yr} 年實際造水量/營運日數/取水/濃鹽水，年報實際值非即時、無座標僅清單搜尋；與海淡水類別之設計出水量（139023）為不同資料集，勿混加"),
+        &format!("Desalination plant operation (DD020), {yr} actual production/operating days/intake/brine; annual actuals, not realtime, no coordinates, list/search only; a different dataset from designed capacity (139023) in the desalination category — do not sum them"), err);
+    let mut n = 0usize; let mut err = None; let mut abolished = 0usize;
+    match &flow_b {
+        Ok((b, _, _)) => { let (rows, ab) = parse_river_flow(b); n = rows.len(); abolished = ab; pts.extend(rows); }
+        Err(e) => err = Some(e.clone()),
+    }
+    src("river_flow","河川流量","River flow",
+        if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://data.gov.tw/dataset/22223",
+        &format!("河川流量測站站況（DD026）現存站 {n} 站位置（TWD97 轉換）與集水區面積，已廢站 {abolished} 站未顯示；即時流量未找到免金鑰資料（IoW 流量端點回 HTML、河川測項僅水位），流量無法判讀、不由水位推算，請查水利署水文資訊"),
+        &format!("River-flow station registry (DD026): {n} existing station locations (converted from TWD97) with watershed areas; {abolished} abolished stations excluded; no keyless realtime flow feed found (IoW flow endpoints return HTML, river measurements are water level only), so flow cannot be judged and is not derived from water level"), err);
+    let mut n = 0usize; let mut err = None; let mut rt_n = 0usize;
+    match &tplant_csv {
+        Ok((b, _, _)) => {
+            let rows = parse_tap_plant(b, tplant_rt.as_ref().ok().map(|(x, _, _)| x.as_str()));
+            rt_n = rows.iter().filter(|r| r["value"].is_number()).count();
+            n = rows.len(); pts.extend(rows);
+        }
+        Err(e) => err = Some(e.clone()),
+    }
+    src("tap_plant","自來水廠","Tap-water plants",
+        if rt_n>0 {"live"} else if n>0 {"snapshot"} else {"cannot_judge"}, n,
+        "https://data.gov.tw/dataset/36602",
+        &format!("台灣自來水公司淨水場清單（36602，TWD97 座標轉換）{n} 廠，含即時產水水質（濁度/pH/餘氯）{rt_n} 廠；即時 feed 未附時間戳、新鮮度無法判讀，水質值非出水量；不在即時 feed 的廠水質無法判讀；縣市/區未提供、不由座標推測；臺北自來水事業處、金門/連江自來水廠不在台水清單內"),
+        &format!("Taiwan Water Corp treatment-plant list (36602, TWD97 converted), {n} plants, {rt_n} with realtime produced-water quality (turbidity/pH/residual chlorine); the realtime feed has no timestamp so freshness cannot be judged, and quality is not output volume; plants outside the realtime feed have cannot-judge quality; county/district not provided and not inferred; Taipei Water Dept and Kinmen/Lienchiang plants are not in this list"), err);
+
+    // 14-15 no keyless feed found: official entry + cannot judge.
     // WRA open-data landing cl.aspx?n=4027 links opendata.wra.gov.tw.
     for (cat, zh, en, url, nz, ne) in [
         ("subsurface","伏流水","Subsurface flow","https://www.wra.gov.tw/cl.aspx?n=4027",
@@ -564,6 +1141,30 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
     (pts, sources)
 }
 
+/// Built points/sources cached for CACHE_TTL_SECS: re-parsing every
+/// upstream payload (incl. 100k water-rights rows) on each category
+/// switch made the UI take >10s per click.
+async fn build_points_cached(app: &App) -> (Vec<Value>, Vec<Value>) {
+    {
+        let b = app.built.lock().unwrap();
+        if let Some((t, pts, sources)) = &*b {
+            if t.elapsed().as_secs() < CACHE_TTL_SECS {
+                return (pts.clone(), sources.clone());
+            }
+        }
+    }
+    let (pts, sources) = build_points(app).await;
+    // Do not cache a degraded build (upstream error / unexpected
+    // zero category) for the full TTL; the next request retries.
+    let degraded = sources.iter().any(|s| !s["error"].is_null()
+        || (s["count"].as_u64() == Some(0)
+            && !matches!(s["category"].as_str(), Some("subsurface") | Some("reclaimed"))));
+    if !degraded {
+        *app.built.lock().unwrap() = Some((Instant::now(), pts.clone(), sources.clone()));
+    }
+    (pts, sources)
+}
+
 #[derive(Deserialize, Default)]
 struct PointsQ {
     category: Option<String>, county: Option<String>, district: Option<String>,
@@ -572,14 +1173,51 @@ struct PointsQ {
 
 fn filter_points(pts: Vec<Value>, p: &PointsQ) -> Vec<Value> {
     let q = p.q.clone().unwrap_or_default();
+    let ql = q.to_lowercase();
     pts.into_iter().filter(|x| {
-        p.category.as_deref().map(|c| c.is_empty() || x["category"] == c).unwrap_or(true)
-        && p.county.as_deref().map(|c| c.is_empty() || x["county"] == c).unwrap_or(true)
-        && p.district.as_deref().map(|c| c.is_empty() || x["district"] == c).unwrap_or(true)
-        && (q.is_empty() || x["name"].as_str().unwrap_or("").contains(&q)
-            || x["county"].as_str().unwrap_or("").contains(&q)
-            || x["district"].as_str().unwrap_or("").contains(&q)
-            || x["detail"].as_str().unwrap_or("").contains(&q))
+        // category "" or "all" = every category
+        p.category.as_deref().map(|c| c.is_empty() || c == "all" || x["category"] == c).unwrap_or(true)
+        && p.county.as_deref().map(|c| c.is_empty() || x["county"] == c
+            || x["county_en"].as_str() == Some(c)).unwrap_or(true)
+        && p.district.as_deref().map(|c| c.is_empty() || x["district"] == c
+            || x["district_en"].as_str() == Some(c)).unwrap_or(true)
+        && (q.is_empty() || ["name","county","district","detail","category",
+                "name_en","county_en","district_en","detail_en"].iter()
+            .any(|k| x[*k].as_str().unwrap_or("").to_lowercase().contains(&ql)))
+    }).collect()
+}
+
+/// Round-robin interleave by category (canonical order) so that a
+/// truncated "All categories" response still contains every
+/// category instead of only the first ones in build order.
+fn interleave_by_category(pts: Vec<Value>) -> Vec<Value> {
+    let mut buckets: Vec<Vec<Value>> = CATEGORIES.iter().map(|_| Vec::new()).collect();
+    let mut other: Vec<Value> = Vec::new();
+    for x in pts {
+        match CATEGORIES.iter().position(|c| x["category"] == *c) {
+            Some(i) => buckets[i].push(x),
+            None => other.push(x),
+        }
+    }
+    // reverse so pop() yields original order within each category
+    for b in &mut buckets { b.reverse(); }
+    let mut out = Vec::new();
+    loop {
+        let mut progressed = false;
+        for b in &mut buckets {
+            if let Some(x) = b.pop() { out.push(x); progressed = true; }
+        }
+        if !progressed { break; }
+    }
+    out.extend(other);
+    out
+}
+
+fn by_category(rows: &[Value]) -> Vec<Value> {
+    CATEGORIES.iter().map(|cat| {
+        let total = rows.iter().filter(|x| x["category"] == *cat).count();
+        let ok = rows.iter().filter(|x| x["category"] == *cat && x["status"] == "ok").count();
+        json!({"category":cat,"total":total,"with_value":ok,"cannot_judge":total-ok})
     }).collect()
 }
 
@@ -592,47 +1230,55 @@ async fn health(State(app): State<App>) -> Json<Value> {
 }
 async fn api_sources(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
-    let (_pts, sources) = build_points(&app).await;
+    let (_pts, sources) = build_points_cached(&app).await;
     Json(json!({"sources":sources,"note":"cannot_judge means no keyless data; never means safe/normal/compliant"}))
 }
 async fn api_points(State(app): State<App>, Query(p): Query<PointsQ>) -> Json<Value> {
     touch(&app).await;
-    let (pts, sources) = build_points(&app).await;
+    let (pts, sources) = build_points_cached(&app).await;
     let total = pts.len();
+    let all = p.category.as_deref().map(|c| c.is_empty() || c == "all").unwrap_or(true);
     let mut rows = filter_points(pts, &p);
     let matched = rows.len();
-    rows.truncate(p.limit.unwrap_or(3000).min(5000));
+    let matched_by_category = by_category(&rows);
+    if all { rows = interleave_by_category(rows); }
+    rows.truncate(p.limit.unwrap_or(5000).min(10000));
+    let returned_by_category = by_category(&rows);
     let counties: Vec<&str> = COUNTIES.iter().map(|c| c.0).collect();
+    let counties_en: Vec<&str> = COUNTIES.iter().map(|c| c.1).collect();
     Json(json!({"total":total,"matched":matched,"returned":rows.len(),
-        "points":rows,"sources":sources,"counties":counties}))
+        "by_category":matched_by_category,
+        "returned_by_category":returned_by_category,
+        "points":rows,"sources":sources,"counties":counties,
+        "counties_en":counties_en}))
 }
 async fn api_stats(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
-    let (pts, sources) = build_points(&app).await;
-    let mut by_cat: HashMap<String, (usize, usize)> = HashMap::new();
+    let (pts, sources) = build_points_cached(&app).await;
     let mut by_county: HashMap<String, usize> = HashMap::new();
     for x in &pts {
-        let e = by_cat.entry(x["category"].as_str().unwrap_or("").into()).or_default();
-        e.0 += 1; if x["status"] == "ok" { e.1 += 1; }
         *by_county.entry(x["county"].as_str().unwrap_or("").into()).or_default() += 1;
     }
     Json(json!({"total_points":pts.len(),
-        "by_category":by_cat.iter().map(|(k,(t,ok))| json!({"category":k,"total":t,"with_value":ok,"cannot_judge":t-ok})).collect::<Vec<_>>(),
+        "by_category":by_category(&pts),
         "by_county":by_county,"sources":sources}))
 }
 async fn api_csv(State(app): State<App>, Query(p): Query<PointsQ>) -> Response {
     touch(&app).await;
-    let (pts, _) = build_points(&app).await;
+    let (pts, _) = build_points_cached(&app).await;
     let rows = filter_points(pts, &p);
-    let mut out = String::from("\u{feff}category,name,county,district,lat,lon,value,unit,status,observed_at,source\n");
+    let mut out = String::from("\u{feff}category,name,name_en,county,county_en,district,district_en,lat,lon,value,unit,unit_en,status,observed_at,source,source_en\n");
     let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
     for x in &rows {
-        out.push_str(&format!("{},{},{},{},{},{},{},{},{},{},{}\n",
+        out.push_str(&format!("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             esc(x["category"].as_str().unwrap_or("")), esc(x["name"].as_str().unwrap_or("")),
-            esc(x["county"].as_str().unwrap_or("")), esc(x["district"].as_str().unwrap_or("")),
+            esc(x["name_en"].as_str().unwrap_or("")),
+            esc(x["county"].as_str().unwrap_or("")), esc(x["county_en"].as_str().unwrap_or("")),
+            esc(x["district"].as_str().unwrap_or("")), esc(x["district_en"].as_str().unwrap_or("")),
             x["lat"], x["lon"], x["value"], esc(x["unit"].as_str().unwrap_or("")),
+            esc(x["unit_en"].as_str().unwrap_or("")),
             esc(x["status"].as_str().unwrap_or("")), esc(x["observed_at"].as_str().unwrap_or("")),
-            esc(x["source"].as_str().unwrap_or(""))));
+            esc(x["source"].as_str().unwrap_or("")), esc(x["source_en"].as_str().unwrap_or(""))));
     }
     ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], out).into_response()
 }
@@ -682,6 +1328,7 @@ fn app_router(app: App) -> Router {
 #[tokio::main]
 async fn main() {
     let app = App { cache: Arc::new(Mutex::new(HashMap::new())),
+                    built: Arc::new(Mutex::new(None)),
                     last_activity: Arc::new(Mutex::new(Instant::now())) };
     let last = app.last_activity.clone();
     let router = app_router(app);
@@ -809,6 +1456,88 @@ mod tests {
         let (rows, live) = parse_sewer(Some(list));
         assert!(live && rows.len() == 1);
         assert!(rows[0]["lat"].is_null() && rows[0]["status"] == "cannot_judge");
+    }
+    #[test]
+    fn all_category_and_interleave_cover_every_category() {
+        let mut pts = Vec::new();
+        for cat in CATEGORIES {
+            for i in 0..3 {
+                pts.push(point(&format!("{cat}-{i}"), cat, "n", "桃園市", "中壢區",
+                    Some(24.0), Some(121.0), Some(1.0), "m", "".into(), "", "s"));
+            }
+        }
+        for c in ["", "all"] {
+            let q = PointsQ { category: Some(c.into()), county: None,
+                              district: None, q: None, limit: None };
+            assert_eq!(filter_points(pts.clone(), &q).len(), CATEGORIES.len() * 3);
+        }
+        // truncated All response still contains every category
+        let mut rows = interleave_by_category(pts);
+        rows.truncate(CATEGORIES.len());
+        let cats: std::collections::HashSet<&str> =
+            rows.iter().map(|x| x["category"].as_str().unwrap()).collect();
+        assert_eq!(cats.len(), CATEGORIES.len());
+        assert_eq!(by_category(&rows).len(), CATEGORIES.len());
+    }
+    #[test]
+    fn bilingual_fields_and_old_county_names() {
+        assert_eq!(norm_county("桃園縣"), "桃園市");
+        assert_eq!(county_en("桃園市"), "Taoyuan");
+        assert_eq!(district_en("桃園市", "中壢區"), "Zhongli Dist.");
+        assert_eq!(district_en("桃園市", "大溪鎮"), "Daxi Dist.");
+        assert_eq!(unit_en("百萬m³"), "million m3");
+        let p = point("x","tap_water","n","桃園市","中壢區",None,None,Some(1.0),
+                      "公升/人/日","d".into(),"","s");
+        assert_eq!(p["county_en"], "Taoyuan");
+        assert_eq!(p["district_en"], "Zhongli Dist.");
+        assert_eq!(p["unit_en"], "L/person/day");
+    }
+    #[test]
+    fn twd97_conversion_matches_known_point() {
+        let (lat, lon) = twd97_to_latlon(304914.84, 2764490.51);
+        assert!((lat - 24.98739).abs() < 0.001, "{lat}");
+        assert!((lon - 121.54397).abs() < 0.001, "{lon}");
+    }
+    #[test]
+    fn parse_water_use_group_fixtures() {
+        let ind = r#"[{"area":"1","status":"2","year":"109","totalconsumptionofwater":"459.52","selfintakeconsumptionofwater":"302.78","tapconsumptionofwater":"156.74"},
+          {"area":"1","status":"1","year":"110","totalconsumptionofwater":"1","selfintakeconsumptionofwater":"1","tapconsumptionofwater":"0"}]"#;
+        let (rows, y) = parse_industrial(ind);
+        assert_eq!(y, "2020"); assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["value"], 459.52);
+        assert!(rows[0]["name_en"].as_str().unwrap().contains("industrial"));
+        // domestic duplicate county code -> county cannot judge, no marker
+        let dom = r#"[{"countycode":"10015","status":"2","year":"109","serialnumber":"1","thedailydomesticconsumptionofwaterperpersonn":"382","tapconsumptionofwater":"1","selfintakeconsumptionofwater":"1","tapwaterpopulationserved":"1","totalpopulation":"2"},
+          {"countycode":"10015","status":"2","year":"109","serialnumber":"2","thedailydomesticconsumptionofwaterperpersonn":"391","tapconsumptionofwater":"1","selfintakeconsumptionofwater":"1","tapwaterpopulationserved":"1","totalpopulation":"2"},
+          {"countycode":"68000","status":"2","year":"109","serialnumber":"3","thedailydomesticconsumptionofwaterperpersonn":"351","tapconsumptionofwater":"1","selfintakeconsumptionofwater":"1","tapwaterpopulationserved":"1","totalpopulation":"2"}]"#;
+        let (rows, y) = parse_domestic(dom);
+        assert_eq!(y, "2020"); assert_eq!(rows.len(), 3);
+        assert_eq!(rows.iter().filter(|r| r["county"] == "").count(), 2);
+        assert!(rows.iter().filter(|r| r["county"] == "").all(|r| r["lat"].is_null()));
+        assert_eq!(rows[2]["county"], "桃園市");
+        let tap = r#"[{"year":"2025","executingunit":"桃園市","consumptionofwater":"100","populationserved":"10","thedailydomesticconsumptionofwaterperperson":"271.76"}]"#;
+        let (rows, y) = parse_tap_water(tap);
+        assert_eq!(y, "2025"); assert_eq!(rows[0]["value"], 271.8);
+        assert!(rows[0]["detail_en"].as_str().unwrap().contains("coverage cannot be judged"));
+        let desp = r#"[{"year":"2025","produntionplant":"甲廠","actualwaterrelease":"32.8","actualoperationtime":"351","seawaterintakecapacity":"86.32","outletcapacityofdensesalinewater":"53.52","remarks":"無"}]"#;
+        let (rows, _) = parse_desal_plant(desp);
+        assert_eq!(rows[0]["value"], 32.8);
+        assert!(rows[0]["lat"].is_null());
+        let flow = r#"[{"observationstatus":"現存","observatoryname":"景美","englishname":"CHING-MEI","rivername":"景美溪","englishrivername":"CHING-MEI CHI","locationbytwd97_xy":"304914.84 2764490.51","locationaddress":"台北市景美區中正路景美橋","englishaddress":"CHUNG-CHENG,CHING-MEI,TAIPEI","watershedarea":"114.95","obervationitems":"0,1,2","observatoryidentifier":"x1"},
+          {"observationstatus":"已廢","observatoryname":"舊站","englishname":"OLD","locationbytwd97_xy":"304914.84 2764490.51"}]"#;
+        let (rows, abolished) = parse_river_flow(flow);
+        assert_eq!(rows.len(), 1); assert_eq!(abolished, 1);
+        assert_eq!(rows[0]["status"], "cannot_judge");
+        assert_eq!(rows[0]["name_en"], "CHING-MEI");
+        assert_eq!(rows[0]["county"], "臺北市");
+        assert!(rows[0]["lat"].as_f64().unwrap() > 24.9);
+        let csv = "區處別,淨水場名稱,X座標(TWD97),Y座標(TWD97),主要供水轄區,原水來源\n1,新山淨水場,322645.4729,2780420.559,基隆市,基隆河\n1,乙淨水場,322645.4729,2780420.559,基隆市,基隆河\n";
+        let rt = r#"[{"station_name":"新山淨水場","pH_value":"6.65","turbidity(NTU)":"0.61","residual_chlorine(mg/L)":"0.67","longitude":"121.718767","latitude":"25.13137"},
+          {"station_name":"丙淨水場","pH_value":"7.0","turbidity(NTU)":"0.2","residual_chlorine(mg/L)":"0.5","longitude":"121.0","latitude":"24.0"}]"#;
+        let rows = parse_tap_plant(csv, Some(rt));
+        assert_eq!(rows.len(), 3); // 2 listed + 1 realtime-only
+        assert_eq!(rows.iter().filter(|r| r["value"].is_number()).count(), 2);
+        assert!(rows.iter().any(|r| r["status"] == "cannot_judge"));
     }
     #[test]
     fn parse_desal_latest_year_no_coords() {

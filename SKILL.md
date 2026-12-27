@@ -1,6 +1,6 @@
 ---
 name: taiwan-water-hub
-description: Query Taiwan reservoir storage, water rights county aggregates, river/groundwater stations, wastewater-discharge (effluent) sensors, desalination plant annual snapshot, NLMA sewer-cloud public wastewater plants and national sewer statistics, and cannot-judge subsurface flow/reclaimed water. Use when asked about Taiwan water resources GIS, reservoir levels, stations, effluent, desalination or sewer/wastewater plants and receiver households.
+description: Query Taiwan water resources in fifteen categories — reservoir storage, water rights, river/groundwater stations, effluent sensors, desalination, sewer plants, and the water-use group (industrial water, domestic water, tap water, desalination plant operation, river-flow stations, tap-water plants) — plus cannot-judge status for subsurface flow and reclaimed water. Use when asked about Taiwan water GIS, water use statistics, tap-water plants, river flow stations or desalination plants.
 ---
 
 # Taiwan Water Hub / 台灣統一水資源 GIS 圖台
@@ -14,23 +14,26 @@ cargo run --release        # http://127.0.0.1:8936
 
 ## API (see docs/API.md)
 - `GET /api/health`
-- `GET /api/sources` nine categories with live/snapshot/cannot_judge status
-- `GET /api/points?category=reservoir|water_rights|river|groundwater|effluent|desalination|sewer&county=&district=&q=&limit=`
-- `GET /api/stats`, `GET /api/export.csv`
-- `GET /api/sewer` national sewer statistics + monthly series + GHG inventory + county-coverage cannot-judge
+- `GET /api/sources` fifteen categories with live/snapshot/cannot_judge status
+- `GET /api/points?category=all|reservoir|water_rights|river|groundwater|subsurface|effluent|reclaimed|desalination|sewer|industrial_water|domestic_water|tap_water|desalination_plant|river_flow|tap_plant&county=&district=&q=&limit=`
+  (`all`/empty interleaves every category; response includes
+  `by_category` matched statistics and bilingual `*_en` fields)
+- `GET /api/stats`, `GET /api/sewer`, `GET /api/export.csv`
 
-## Limits
-Cannot judge never means safe/normal/compliant. Effluent = STA
-wastewater-discharge sensors (17 keyless GIS points, freshness varies,
-volume is not quality compliance). Desalination = WRA annual snapshot
-(2025, 25 plants, no coordinates/unit, list/search only). Subsurface
-Sewer = NLMA sewer cloud scloud.nlma.gov.tw keyless public API
-(probed 2026-12-27): 85 public wastewater plants (live roster,
-coordinates/design CMD snapshot 2026-12-27) and national monthly
-statistics (ROC 115/11: 368 x10k t/day, 429 x10k receiver
-households); design CMD is not actual flow or effluent quality;
-county coverage rate is not in the public API (cannot judge, do not
-derive from national households); login/captcha member functions
-unused. Subsurface flow and reclaimed water have no keyless feed (probed 2026-12-27 via
-WRA open-data landing cl.aspx?n=4027); only official links. Water rights are central-
-authority monthly snapshots aggregated by county, no holder data.
+## Limits / 限制
+Cannot judge never means safe/normal/compliant. Subsurface flow and
+reclaimed water have no keyless feed; river-flow stations show
+locations only (realtime flow cannot be judged); industrial water is
+2020 regional aggregates (county breakdown cannot be judged);
+domestic water is 2020 county aggregates (two duplicated upstream
+county codes cannot be judged); tap-water supply coverage cannot be
+judged; desalination designed capacity and desalination-plant actual
+production are different datasets — do not sum them; tap-plant
+realtime quality has no feed timestamp. Aggregate markers are
+approximate centres, not withdrawal/factory locations.
+
+無法判讀絕不代表安全/正常/合格。伏流/再生水無免金鑰資料；河川流量
+僅測站位置、即時流量無法判讀；工業用水為 2020 區域彙總、縣市拆分
+無法判讀；生活用水為 2020 縣市彙總、2 個重複縣市代碼無法判讀；
+自來水供水普及率無法判讀；海淡設計量與海淡廠實際造水量為不同資料集
+勿混加；自來水廠即時水質 feed 無時間戳。

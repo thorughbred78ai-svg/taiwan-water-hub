@@ -11,89 +11,181 @@ body{font-family:system-ui,"Noto Sans TC",sans-serif;margin:0;color:#123}
 header{background:#075985;color:#fff;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 header h1{font-size:18px;margin:0} header .sub{font-size:12px;opacity:.9}
 button,select,input{padding:6px 8px;border:1px solid #94a3b8;border-radius:6px}
-#bar{display:flex;gap:8px;flex-wrap:wrap;padding:10px 16px;background:#e0f2fe}
-#wrap{display:flex;height:calc(100vh - 150px)} #map{flex:2;min-height:380px}
-#side{flex:1;overflow:auto;padding:10px;min-width:280px}
+#bar{display:flex;gap:8px;flex-wrap:wrap;padding:10px 16px;background:#e0f2fe;align-items:center}
+#wrap{display:flex;height:calc(100vh - 170px)} #map{flex:2;min-height:380px}
+#side{flex:1;overflow:auto;padding:10px;min-width:300px}
 .card{border:1px solid #cbd5e1;border-radius:8px;padding:8px;margin:6px 0;cursor:pointer}
 .card:hover{background:#f0f9ff}.badge{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;color:#fff}
 .live{background:#0284c7}.snapshot{background:#7c3aed}.cannot_judge{background:#64748b}.ok{background:#059669}
 small{color:#475569} .warn{background:#fef9c3;padding:8px 16px;font-size:13px}
+.chip{display:inline-block;border:1px solid #94a3b8;border-radius:99px;padding:2px 9px;margin:2px;cursor:pointer;font-size:12px;background:#fff}
+.chip:hover{background:#e0f2fe}.chip b{color:#075985}
+h3{margin:10px 0 4px} .group{margin-top:12px}
 </style>
 </head>
 <body>
 <header><h1 id="t-title">台灣統一水資源 GIS 圖台</h1><span class="sub">Taiwan Water Hub · HHHuang · MIT · 127.0.0.1:8936</span>
 <button id="lang">EN</button></header>
-<div class="warn" id="t-warn">無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡為年報設計出水量、無座標僅清單搜尋。下水道為國土署雲端 85 座公共污水處理廠（清單/全國接管統計即時，座標/設計 CMD 為 2026-12-27 快照；設計值非實際處理量，縣市普及率未公開、無法判讀）。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署、國土管理署等機關公告為準。</div>
+<div class="warn" id="t-warn"></div>
 <div id="bar">
-<input id="q" placeholder="關鍵字 keyword" size="18">
-<select id="cat"><option value="">全部類別 All</option></select>
-<select id="county"><option value="">全部縣市 County</option></select>
-<select id="district"><option value="">全部區 District</option></select>
-<button id="go">搜尋 Search</button><button id="csv">CSV</button>
+<input id="q" size="18">
+<select id="cat"></select>
+<select id="county"></select>
+<select id="district"></select>
+<button id="go"></button><button id="csv">CSV</button>
 <span id="stat"></span>
 </div>
-<div id="wrap"><div id="map"></div><div id="side"><div id="sources"></div><div id="list"></div></div></div>
+<div id="wrap"><div id="map"></div><div id="side">
+<div id="stats"></div><div id="sources"></div><div id="list"></div>
+</div></div>
 <script>
-const CATS=[["reservoir","水庫蓄水","Reservoir"],["water_rights","水權","Water rights"],
+const CATS=[["reservoir","水庫蓄水","Reservoir storage"],["water_rights","水權","Water rights"],
 ["river","河川水位","River level"],["groundwater","地下水","Groundwater"],
 ["subsurface","伏流水","Subsurface flow"],["effluent","放流水","Effluent"],
 ["reclaimed","再生水","Reclaimed water"],["desalination","海淡水","Desalination"],
-["sewer","下水道污水廠","Sewer plants"]];
-const COLORS={reservoir:"#0284c7",water_rights:"#7c3aed",river:"#059669",groundwater:"#d97706",effluent:"#dc2626",desalination:"#0891b2",sewer:"#be185d"};
-let lang=localStorage.getItem("water-hub-lang")||"zh", points=[], sources=[];
+["sewer","下水道污水廠","Sewer plants"],
+["industrial_water","工業用水","Industrial water use"],
+["domestic_water","生活用水","Domestic water use"],
+["tap_water","自來水","Tap water"],
+["desalination_plant","海水淡化廠","Desalination plants"],
+["river_flow","河川流量","River flow"],
+["tap_plant","自來水廠","Tap-water plants"]];
+const COLORS={reservoir:"#0284c7",water_rights:"#7c3aed",river:"#059669",groundwater:"#d97706",
+subsurface:"#94a3b8",effluent:"#dc2626",reclaimed:"#65a30d",desalination:"#0891b2",sewer:"#be185d",
+industrial_water:"#ea580c",domestic_water:"#0d9488",tap_water:"#2563eb",
+desalination_plant:"#9333ea",river_flow:"#16a34a",tap_plant:"#db2777"};
+const T={
+zh:{title:"台灣統一水資源 GIS 圖台",allCat:"全部類別",allCounty:"全部縣市",allDistrict:"全部區",
+ search:"搜尋",keyword:"關鍵字",cannot:"無法判讀",sources:"類資料源",stats:"類別統計（點選篩選）",
+ live:"即時",snapshot:"快照",cannot_judge:"無法判讀",ok:"有值",
+ showing:(m,c)=>`地圖標記 ${m}、清單卡片 ${c}（每類均有代表）`,
+ matched:(a,b)=>`符合 ${a} / 總計 ${b} 點`,group:(shown,total)=>`顯示 ${shown} / 符合 ${total}`,
+ noResults:"無結果",
+ warn:"無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡水為年報設計出水量、海水淡化廠為年報實際造水量，兩者無座標僅清單搜尋、勿混加。下水道為國土署雲端公共污水處理廠（清單/全國接管統計即時，座標/設計 CMD 為快照；縣市普及率無法判讀）。水資源利用：工業用水（2020 區域彙總，縣市拆分無法判讀）、生活用水（2020 縣市彙總，2 個縣市代碼上游重複者無法判讀）、自來水（2025 縣市每人每日用水量，供水普及率無法判讀）、河川流量（現存測站位置，即時流量無法判讀）、自來水廠（台水淨水場清單＋即時水質 48 廠，feed 無時間戳）。彙總標記為約略中心，非取水/工廠位置。非官方工具，正式資訊以水利署、國土管理署、台灣自來水公司等機關公告為準。"},
+en:{title:"Taiwan Water Hub — Unified Water GIS",allCat:"All categories",allCounty:"All counties",
+ allDistrict:"All districts",search:"Search",keyword:"Keyword",cannot:"Cannot judge",
+ sources:" category sources",stats:"Category statistics (click to filter)",
+ live:"Live",snapshot:"Snapshot",cannot_judge:"Cannot judge",ok:"With value",
+ showing:(m,c)=>`${m} map markers, ${c} list cards (every category represented)`,
+ matched:(a,b)=>`${a} matched / ${b} total points`,group:(shown,total)=>`showing ${shown} of ${total} matched`,
+ noResults:"No results",
+ warn:"Cannot judge ≠ safe/normal/compliant: no keyless data found for subsurface flow or reclaimed water — WRA open-data links only. Effluent shows latest wastewater-discharge sensor values (freshness varies; volume is not quality compliance). Desalination is annual designed capacity and desalination plants are annual actual production; both have no coordinates (list/search only) and must not be summed. Sewer shows NLMA public wastewater plants (live roster/national statistics; coordinates/design CMD snapshot; county coverage cannot be judged). Water use: industrial water (2020 regional aggregates; county breakdown cannot be judged), domestic water (2020 county aggregates; two duplicated upstream county codes cannot be judged), tap water (2025 per-capita daily use by county; supply coverage cannot be judged), river flow (existing station locations; realtime flow cannot be judged), tap-water plants (Taiwan Water Corp plant list plus realtime quality for 48 plants; the feed has no timestamp). Aggregate markers are approximate centres, not withdrawal or factory locations. Proper nouns (plant/station names) stay in Chinese. Unofficial tool; official notices prevail."}};
+let lang=localStorage.getItem("water-hub-lang")||"zh";
+let points=[],sources=[],byCat=[],counties=[],countiesEn=[],matched=0,total=0;
+let markerCount=0,cardCount=0;
 const $=id=>document.getElementById(id);
-CATS.forEach(([v,zh,en])=>{const o=document.createElement("option");o.value=v;o.textContent=zh+" "+en;$("cat").appendChild(o);});
+const t=()=>T[lang];
+function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function catName(c){const x=CATS.find(a=>a[0]===c);return x?(lang==="zh"?x[1]:x[2]):c;}
+function pName(p){return lang==="en"&&p.name_en?p.name_en:p.name;}
+function pCounty(p){return lang==="en"?(p.county_en||""):p.county;}
+function pDistrict(p){return lang==="en"?(p.district_en||""):p.district;}
+function pDetail(p){return lang==="en"?(p.detail_en||""):p.detail;}
+function pSource(p){return lang==="en"?(p.source_en||""):p.source;}
+function pUnit(p){return lang==="en"?(p.unit_en||""):p.unit;}
 const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/liberty",center:[120.9,23.7],zoom:7});
 map.addControl(new maplibregl.NavigationControl());
 let markers=[];
-function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
-function catName(c){const x=CATS.find(a=>a[0]===c);return x?(lang==="zh"?x[1]:x[2]):c;}
+function isAll(){return $("cat").value===""||$("cat").value==="all";}
 function render(){
   markers.forEach(m=>m.remove());markers=[];
-  const rows=points.filter(p=>p.lat&&p.lon).slice(0,800);
+  // All: per-category marker cap so every category is on the map,
+  // not just the first categories in build order.
+  const cap=isAll()?200:800;
+  const perCat={};const rows=[];
+  for(const p of points){
+    if(!p.lat||!p.lon)continue;
+    perCat[p.category]=(perCat[p.category]||0)+1;
+    if(perCat[p.category]<=cap)rows.push(p);
+  }
+  markerCount=rows.length;
   rows.forEach(p=>{
     const el=document.createElement("div");
+    el.dataset.category=p.category;
     el.style.cssText=`width:12px;height:12px;border-radius:50%;border:2px solid #fff;cursor:pointer;background:${p.status==="ok"?(COLORS[p.category]||"#0284c7"):"#94a3b8"}`;
-    el.title=p.name;
+    el.title=pName(p);
     const mk=new maplibregl.Marker({element:el}).setLngLat([p.lon,p.lat])
-      .setPopup(new maplibregl.Popup().setHTML(`<b>${esc(p.name)}</b><br>${esc(catName(p.category))} · ${esc(p.county)} ${esc(p.district)}<br>${p.value??(lang==="zh"?"無法判讀":"Cannot judge")} ${esc(p.unit)}<br><small>${esc(p.detail)}<br>${esc(p.observed_at)} · ${esc(p.source)}</small>`))
+      .setPopup(new maplibregl.Popup().setHTML(`<b>${esc(pName(p))}</b><br>${esc(catName(p.category))} · ${esc(pCounty(p))} ${esc(pDistrict(p))}<br>${p.value??t().cannot} ${esc(pUnit(p))}<br><small>${esc(pDetail(p))}<br>${esc(p.observed_at)} · ${esc(pSource(p))}</small>`))
       .addTo(map);
     markers.push(mk);
   });
-  $("list").innerHTML=points.slice(0,300).map((p,i)=>
-    `<div class="card" data-i="${i}"><span class="badge ${p.status==="ok"?"ok":"cannot_judge"}">${esc(catName(p.category))}</span>
-     <b>${esc(p.name)}</b> ${esc(p.county)} ${esc(p.district)}<br>
-     ${p.value??(lang==="zh"?"無法判讀":"Cannot judge")} ${esc(p.unit)} <small>${esc(p.observed_at)}</small><br>
-     <small>${esc(p.detail)}</small></div>`).join("")||"<p>No results / 無結果</p>";
+  // List grouped by category; All shows a slice of every category.
+  const listCap=isAll()?25:300;
+  cardCount=0;
+  let html="";
+  for(const [cat] of CATS){
+    const inCat=points.filter(p=>p.category===cat);
+    if(!inCat.length)continue;
+    const shown=inCat.slice(0,listCap);cardCount+=shown.length;
+    const matchedCat=(byCat.find(x=>x.category===cat)||{}).total??inCat.length;
+    html+=`<div class="group" data-group="${cat}"><h3>${esc(catName(cat))} <small>${t().group(shown.length,matchedCat)}</small></h3>`;
+    html+=shown.map(p=>{
+      const i=points.indexOf(p);
+      return `<div class="card" data-i="${i}" data-category="${cat}"><span class="badge ${p.status==="ok"?"ok":"cannot_judge"}">${esc(catName(p.category))}</span>
+     <b>${esc(pName(p))}</b> ${esc(pCounty(p))} ${esc(pDistrict(p))}<br>
+     ${p.value??t().cannot} ${esc(pUnit(p))} <small>${esc(p.observed_at)}</small><br>
+     <small>${esc(pDetail(p))}</small></div>`;}).join("");
+    html+="</div>";
+  }
+  $("list").innerHTML=html||`<p>${t().noResults}</p>`;
   document.querySelectorAll(".card[data-i]").forEach(el=>el.onclick=()=>{
     const p=points[+el.dataset.i]; if(p.lat&&p.lon){map.flyTo({center:[p.lon,p.lat],zoom:12});}
   });
-  $("sources").innerHTML="<h3>"+(lang==="zh"?"九類資料源":"Nine sources")+"</h3>"+sources.map(s=>
-    `<div class="card"><span class="badge ${s.status}">${s.status}</span> <b>${esc(lang==="zh"?s.name_zh:s.name_en)}</b>
+  // Statistics for every category (including zero-point ones)
+  $("stats").innerHTML="<h3>"+t().stats+"</h3>"+CATS.map(([cat])=>{
+    const b=byCat.find(x=>x.category===cat)||{total:0,with_value:0,cannot_judge:0};
+    return `<span class="chip" data-cat="${cat}"><b>${esc(catName(cat))}</b> ${b.total} (${t().ok} ${b.with_value} / ${t().cannot} ${b.cannot_judge})</span>`;
+  }).join("");
+  document.querySelectorAll(".chip[data-cat]").forEach(el=>el.onclick=()=>{
+    $("cat").value=el.dataset.cat;load();
+  });
+  $("sources").innerHTML="<h3>"+sources.length+t().sources+"</h3>"+sources.map(s=>
+    `<div class="card" data-source="${s.category}"><span class="badge ${s.status}">${esc(t()[s.status]||s.status)}</span> <b>${esc(lang==="zh"?s.name_zh:s.name_en)}</b>
      (${s.count})<br><small>${esc(lang==="zh"?s.note_zh:s.note_en)}</small><br>
      <a href="${esc(s.official_url)}" target="_blank" rel="noopener">${esc(s.official_url)}</a></div>`).join("");
+  $("stat").textContent=t().matched(matched,total)+" · "+t().showing(markerCount,cardCount);
+}
+function relabel(){
+  document.documentElement.lang=lang==="zh"?"zh-Hant":"en";
+  $("lang").textContent=lang==="zh"?"EN":"繁中";
+  $("t-title").textContent=t().title;
+  $("t-warn").textContent=t().warn;
+  $("q").placeholder=t().keyword;
+  $("go").textContent=t().search;
+  const catVal=$("cat").value;
+  $("cat").innerHTML=`<option value="all">${t().allCat}</option>`+
+    CATS.map(([v,zh,en])=>`<option value="${v}">${esc(lang==="zh"?zh:en)}</option>`).join("");
+  $("cat").value=catVal||"all";
+  const countyVal=$("county").value;
+  $("county").innerHTML=`<option value="">${t().allCounty}</option>`+
+    counties.map((c,i)=>`<option value="${esc(c)}">${esc(lang==="en"?(countiesEn[i]||c):c)}</option>`).join("");
+  $("county").value=countyVal;
+  relabelDistricts();
+}
+function relabelDistricts(){
+  const cur=$("district").value;
+  const seen=new Map();
+  for(const p of points){if(p.district&&!seen.has(p.district))seen.set(p.district,p.district_en||"");}
+  const ds=[...seen.keys()].sort();
+  $("district").innerHTML=`<option value="">${t().allDistrict}</option>`+ds.map(d=>
+    `<option value="${esc(d)}" ${d===cur?"selected":""}>${esc(lang==="en"?(seen.get(d)||d):d)}</option>`).join("");
+  if(cur&&ds.includes(cur))$("district").value=cur;
 }
 async function load(){
-  const params=new URLSearchParams({q:$("q").value,category:$("cat").value,county:$("county").value,district:$("district").value,limit:"3000"});
+  const params=new URLSearchParams({q:$("q").value,category:$("cat").value||"all",
+    county:$("county").value,district:$("district").value,limit:"10000"});
   $("stat").textContent="Loading…";
   const r=await fetch("/api/points?"+params); const d=await r.json();
-  points=d.points; sources=d.sources;
-  if($("county").options.length===1){d.counties.forEach(c=>{const o=document.createElement("option");o.value=c;o.textContent=c;$("county").appendChild(o);});}
-  const ds=[...new Set(points.map(p=>p.district).filter(Boolean))].sort();
-  const cur=$("district").value;
-  $("district").innerHTML='<option value="">全部區 District</option>'+ds.map(x=>`<option ${x===cur?"selected":""}>${esc(x)}</option>`).join("");
-  $("stat").textContent=`${d.matched} / ${d.total} points`;
-  render();
+  points=d.points; sources=d.sources; byCat=d.by_category||[];
+  matched=d.matched; total=d.total;
+  counties=d.counties||[]; countiesEn=d.counties_en||[];
+  relabel(); render();
 }
 $("go").onclick=load; $("q").onkeydown=e=>{if(e.key==="Enter")load();};
 ["cat","county","district"].forEach(id=>$(id).onchange=load);
 $("csv").onclick=()=>{const p=new URLSearchParams({q:$("q").value,category:$("cat").value,county:$("county").value,district:$("district").value});location.href="/api/export.csv?"+p;};
-$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);
-  $("lang").textContent=lang==="zh"?"EN":"繁中";
-  $("t-title").textContent=lang==="zh"?"台灣統一水資源 GIS 圖台":"Taiwan Water Hub — Unified Water GIS";
-  $("t-warn").textContent=lang==="zh"?"無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡為年報設計出水量、無座標僅清單搜尋。水權為縣市彙總快照，標記非取水位置。非官方工具，正式資訊以水利署等機關公告為準。":"Cannot judge ≠ safe/normal/compliant: no keyless data found for subsurface flow or reclaimed water — WRA open-data links only. Effluent shows latest wastewater-discharge sensor values (freshness varies; volume is not quality compliance); desalination is an annual designed-capacity snapshot with no coordinates (list/search only). Sewer shows 85 NLMA public wastewater plants (live roster/national receiver statistics; coordinates/design CMD snapshot 2026-12-27; design value is not actual flow; county coverage rate unpublished = cannot judge). Water rights are county-aggregate snapshots; markers are not withdrawal locations. Unofficial tool; official notices prevail.";
-  render();};
-if(lang==="en")$("lang").click();
+$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);relabel();render();};
+relabel();
 load();
 </script>
 </body>

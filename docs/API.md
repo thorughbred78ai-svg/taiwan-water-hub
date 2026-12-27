@@ -5,23 +5,28 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 | Method | Path | Description |
 |---|---|---|
 | GET | `/` | Bilingual MapLibre UI / 雙語圖台 |
-| GET | `/api/health` | Health |
-| GET | `/api/sources` | Nine categories: live/snapshot/cannot_judge + official URL |
-| GET | `/api/points?category=&county=&district=&q=&limit=` | Unified points |
-| GET | `/api/stats` | Counts by category/county |
-| GET | `/api/sewer` | NLMA sewer-cloud national statistics, monthly series, GHG inventory, county-coverage cannot-judge |
-| GET | `/api/export.csv` | CSV (same filters) |
+| GET | `/api/health` | Health + version |
+| GET | `/api/sources` | Fifteen categories: live/snapshot/cannot_judge + official URL + bilingual notes |
+| GET | `/api/points?category=&county=&district=&q=&limit=` | Unified points; `category=all` or empty = every category, interleaved so a truncated response still contains every category |
+| GET | `/api/stats` | Counts by category (all fifteen, incl. zero) and county |
+| GET | `/api/sewer` | NLMA sewer national statistics + county coverage cannot-judge |
+| GET | `/api/export.csv` | CSV (same filters, bilingual columns) |
 
-Point: `id, category, name, county, district, lat, lon, value, unit,
-status(ok|cannot_judge), detail, observed_at, source`.
-Categories: `reservoir, water_rights, river, groundwater, effluent,
-desalination, sewer, subsurface, reclaimed`. Effluent = STA wastewater-discharge
-sensors (GIS points, county/district empty). Desalination = annual
-snapshot (lat/lon null, unit empty — not in dataset; list/search only).
-Sewer = 85 NLMA public wastewater plants (live roster from
-scloud.nlma.gov.tw SewageInfoWeb/list; coordinates/design CMD
-snapshot 2026-12-27; value = design average CMD, not actual flow).
-`/api/sewer` returns StatisticsWeb national latest month, list_nos
-monthly series, list_ghgi GHG inventory, and county coverage rate
-as cannot_judge (not in public API). Subsurface/reclaimed have no
-points; see sources (cannot_judge).
+Point: `id, category, name, name_en, county, county_en, district,
+district_en, lat, lon, value, unit, unit_en, status(ok|cannot_judge),
+detail, detail_en, observed_at, source, source_en`.
+`name_en` is empty for proper nouns (plant/station names).
+`/api/points` also returns `total, matched, returned, by_category`
+(matched counts per category), `returned_by_category`, `sources`,
+`counties`, `counties_en`. Keyword `q` matches zh and English fields;
+`county`/`district` accept zh or English names.
+
+Categories: `reservoir, water_rights, river, groundwater, subsurface,
+effluent, reclaimed, desalination, sewer, industrial_water,
+domestic_water, tap_water, desalination_plant, river_flow, tap_plant`.
+Subsurface/reclaimed have no points (cannot judge, see sources);
+river_flow points have `value: null` (flow cannot be judged);
+desalination/desalination_plant have no coordinates (list/search).
+
+類別共十五類（見上）；`category=all` 為全部類別交錯回傳；
+無法判讀 ≠ 安全/正常/合格，限制詳見 README 與 `/api/sources` 雙語說明。
