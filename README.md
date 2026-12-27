@@ -7,7 +7,8 @@
 Unified water-resources GIS for Taiwan in one Rust service: fifteen
 categories on a MapLibre GL map with keyword / county / district /
 category search, a category-grouped list, per-category statistics and
-CSV export. "All categories" interleaves every category so the map,
+CSV export, plus OGC API - Features, WFS 2.0 and WMS 1.3 standard
+interfaces (v1.4.0). "All categories" interleaves every category so the map,
 list and statistics all represent every category (fixed in v1.3.0).
 Bilingual zh-TW / English UI; in English mode only proper nouns
 (plant/station names) stay in Chinese. Creator: HHHuang. MIT.
@@ -22,6 +23,10 @@ cargo run --release        # http://127.0.0.1:8936
 curl -s http://127.0.0.1:8936/api/health
 curl -s "http://127.0.0.1:8936/api/points?category=all"
 curl -s "http://127.0.0.1:8936/api/points?category=tap_plant&q=plant"
+curl -s http://127.0.0.1:8936/ogc/collections
+curl -s "http://127.0.0.1:8936/ogc/collections/reservoir/items?limit=5"
+curl -s "http://127.0.0.1:8936/wfs?service=WFS&version=2.0.0&request=GetCapabilities"
+curl -s "http://127.0.0.1:8936/wms?service=WMS&version=1.3.0&request=GetCapabilities"
 ```
 
 ## Data sources (probed live 2026-12-27, keyless unless noted)
@@ -59,7 +64,10 @@ Corp and other authorities prevail.
 
 `GET /api/health` · `GET /api/sources` ·
 `GET /api/points?category=all|…&county=&district=&q=&limit=` ·
-`GET /api/stats` · `GET /api/sewer` · `GET /api/export.csv` — see
+`GET /api/stats` · `GET /api/sewer` · `GET /api/export.csv` ·
+OGC API - Features (`/ogc`, `/ogc/collections/{id}/items` GeoJSON) ·
+WFS 2.0 (`/wfs`, GeoJSON/GML) · WMS 1.3 (`/wms`, SVG/BMP GetMap +
+JSON GetFeatureInfo) — see
 [docs/API.md](docs/API.md), [SKILL.md](SKILL.md),
 [mcp/README.md](mcp/README.md), [telegram/README.md](telegram/README.md).
 

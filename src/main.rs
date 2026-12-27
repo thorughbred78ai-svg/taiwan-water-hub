@@ -58,6 +58,11 @@
 //     residual chlorine, no timestamp; ADTS.json probed HTTP 502).
 //     District English names: Chunghwa Post county/town table
 //     (data.gov.tw 5949, 371 rows) embedded as towns_en.json.
+//   - v1.4.0: OGC API - Features landing/conformance/collections/items
+//     (GeoJSON), WFS 2.0 GetCapabilities/DescribeFeatureType/GetFeature
+//     (GeoJSON + GML), WMS 1.3 GetCapabilities/GetMap (SVG/BMP point
+//     rendering)/GetFeatureInfo. Layers = the fifteen categories;
+//     cannot-judge categories publish empty collections, never faked.
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -71,7 +76,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{Html, IntoResponse, Json, Response},
     routing::get,
@@ -1313,6 +1318,338 @@ async fn api_sewer(State(app): State<App>) -> Json<Value> {
     }))
 }
 
+
+// ---- v1.4.0 OGC API - Features / WFS / WMS ----
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('"', "&quot;").replace('\'', "&apos;")
+}
+fn category_title(cat: &str) -> (&'static str, &'static str) {
+    match cat {
+        "reservoir" => ("水庫蓄水", "Reservoir storage"),
+        "water_rights" => ("水權", "Water rights"),
+        "river" => ("河川水位", "River level"),
+        "groundwater" => ("地下水", "Groundwater"),
+        "subsurface" => ("伏流水", "Subsurface flow"),
+        "effluent" => ("放流水", "Effluent"),
+        "reclaimed" => ("再生水", "Reclaimed water"),
+        "desalination" => ("海淡水", "Desalination"),
+        "sewer" => ("下水道污水廠", "Sewer plants"),
+        "industrial_water" => ("工業用水", "Industrial water use"),
+        "domestic_water" => ("生活用水", "Domestic water use"),
+        "tap_water" => ("自來水", "Tap water"),
+        "desalination_plant" => ("海水淡化廠", "Desalination plants"),
+        "river_flow" => ("河川流量", "River flow"),
+        "tap_plant" => ("自來水廠", "Tap-water plants"),
+        _ => ("", ""),
+    }
+}
+fn parse_bbox(s: &str) -> Option<(f64, f64, f64, f64)> {
+    let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    if v.len() >= 4 && v[0] < v[2] && v[1] < v[3] {
+        Some((v[0], v[1], v[2], v[3]))
+    } else { None }
+}
+fn in_bbox(p: &Value, bb: Option<(f64, f64, f64, f64)>) -> bool {
+    match bb {
+        None => true,
+        Some((minx, miny, maxx, maxy)) => match (p["lon"].as_f64(), p["lat"].as_f64()) {
+            (Some(lon), Some(lat)) => lon >= minx && lon <= maxx && lat >= miny && lat <= maxy,
+            _ => false,
+        },
+    }
+}
+fn feature_geojson(p: &Value) -> Value {
+    let geometry = match (p["lon"].as_f64(), p["lat"].as_f64()) {
+        (Some(lon), Some(lat)) => json!({"type":"Point","coordinates":[lon,lat]}),
+        _ => Value::Null,
+    };
+    json!({"type":"Feature","id":p["id"],"geometry":geometry,"properties":p})
+}
+fn collection_json(cat: &str, count: usize) -> Value {
+    let (zh, en) = category_title(cat);
+    json!({"id":cat,"title":format!("{en} / {zh}"),"itemType":"feature",
+        "crs":["http://www.opengis.net/def/crs/OGC/1.3/CRS84"],
+        "extent":{"spatial":{"bbox":[[118.0,21.0,122.1,26.5]],
+            "crs":"http://www.opengis.net/def/crs/OGC/1.3/CRS84"}},
+        "numberMatched":count,
+        "links":[{"href":format!("/ogc/collections/{cat}/items"),"rel":"items",
+            "type":"application/geo+json","title":"Features"},
+            {"href":format!("/ogc/collections/{cat}"),"rel":"self",
+            "type":"application/json"}]})
+}
+#[derive(Deserialize, Default)]
+struct OgcQ {
+    limit: Option<usize>, offset: Option<usize>, bbox: Option<String>,
+    q: Option<String>, county: Option<String>, district: Option<String>,
+}
+fn ogc_filter(pts: Vec<Value>, cat: &str, q: &OgcQ) -> Vec<Value> {
+    let pq = PointsQ { category: Some(cat.into()), county: q.county.clone(),
+        district: q.district.clone(), q: q.q.clone(), limit: None };
+    let bb = q.bbox.as_deref().and_then(parse_bbox);
+    filter_points(pts, &pq).into_iter().filter(|p| in_bbox(p, bb)).collect()
+}
+async fn ogc_landing(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    Json(json!({"title":"Taiwan Water Hub OGC API - Features",
+        "description":"Fifteen Taiwan water-resources categories as OGC collections. Cannot-judge categories are empty collections; absence never means safe/normal/compliant.",
+        "links":[
+            {"href":"/ogc","rel":"self","type":"application/json"},
+            {"href":"/ogc/conformance","rel":"conformance","type":"application/json"},
+            {"href":"/ogc/collections","rel":"data","type":"application/json"},
+            {"href":"/wfs?service=WFS&version=2.0.0&request=GetCapabilities","rel":"wfs","type":"application/xml"},
+            {"href":"/wms?service=WMS&version=1.3.0&request=GetCapabilities","rel":"wms","type":"application/xml"}]}))
+}
+async fn ogc_conformance(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    Json(json!({"conformsTo":[
+        "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
+        "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/oas30",
+        "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson"]}))
+}
+async fn ogc_collections(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (pts, _) = build_points_cached(&app).await;
+    let cols: Vec<Value> = CATEGORIES.iter().map(|c| collection_json(c,
+        pts.iter().filter(|p| p["category"] == *c).count())).collect();
+    Json(json!({"collections":cols,
+        "links":[{"href":"/ogc/collections","rel":"self","type":"application/json"}]}))
+}
+async fn ogc_collection(State(app): State<App>, Path(id): Path<String>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return (StatusCode::NOT_FOUND,
+            Json(json!({"code":"NotFound","description":"unknown collection"}))).into_response();
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    let n = pts.iter().filter(|p| p["category"] == id.as_str()).count();
+    Json(collection_json(&id, n)).into_response()
+}
+async fn ogc_items(State(app): State<App>, Path(id): Path<String>,
+                   Query(q): Query<OgcQ>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return (StatusCode::NOT_FOUND,
+            Json(json!({"code":"NotFound","description":"unknown collection"}))).into_response();
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    let rows = ogc_filter(pts, &id, &q);
+    let matched = rows.len();
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let offset = q.offset.unwrap_or(0);
+    let page: Vec<Value> = rows.into_iter().skip(offset).take(limit)
+        .map(|p| feature_geojson(&p)).collect();
+    let returned = page.len();
+    let mut links = vec![json!({"href":format!("/ogc/collections/{id}/items?limit={limit}&offset={offset}"),
+        "rel":"self","type":"application/geo+json"})];
+    if offset + returned < matched {
+        links.push(json!({"href":format!("/ogc/collections/{id}/items?limit={limit}&offset={}",
+            offset + returned),"rel":"next","type":"application/geo+json"}));
+    }
+    if offset > 0 {
+        links.push(json!({"href":format!("/ogc/collections/{id}/items?limit={limit}&offset={}",
+            offset.saturating_sub(limit)),"rel":"prev","type":"application/geo+json"}));
+    }
+    ([(header::CONTENT_TYPE, "application/geo+json")],
+     Json(json!({"type":"FeatureCollection","features":page,
+        "numberMatched":matched,"numberReturned":returned,"links":links}))).into_response()
+}
+async fn ogc_item(State(app): State<App>, Path((id, fid)): Path<(String, String)>) -> Response {
+    touch(&app).await;
+    let (pts, _) = build_points_cached(&app).await;
+    match pts.iter().find(|p| p["category"] == id.as_str() && p["id"] == fid.as_str()) {
+        Some(p) => ([(header::CONTENT_TYPE, "application/geo+json")],
+                    Json(feature_geojson(p))).into_response(),
+        None => (StatusCode::NOT_FOUND,
+            Json(json!({"code":"NotFound","description":"unknown feature"}))).into_response(),
+    }
+}
+fn kv_lower(q: &HashMap<String, String>) -> HashMap<String, String> {
+    q.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
+}
+fn xml_response(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/xml; charset=utf-8")], body).into_response()
+}
+fn ows_exception(msg: &str) -> Response {
+    (StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ows:ExceptionReport xmlns:ows=\"http://www.opengis.net/ows/1.1\" version=\"1.1.0\"><ows:Exception exceptionCode=\"InvalidParameterValue\"><ows:ExceptionText>{}</ows:ExceptionText></ows:Exception></ows:ExceptionReport>",
+        xml_escape(msg))).into_response()
+}
+async fn wfs(State(app): State<App>, Query(raw): Query<HashMap<String, String>>) -> Response {
+    touch(&app).await;
+    let q = kv_lower(&raw);
+    let req = q.get("request").map(|s| s.to_lowercase()).unwrap_or_default();
+    match req.as_str() {
+        "getcapabilities" => {
+            let types: String = CATEGORIES.iter().map(|c| {
+                let (zh, en) = category_title(c);
+                format!("<FeatureType><Name>waterhub:{c}</Name><Title>{} / {}</Title><DefaultCRS>urn:ogc:def:crs:OGC:1.3:CRS84</DefaultCRS><WGS84BoundingBox><LowerCorner>118.0 21.0</LowerCorner><UpperCorner>122.1 26.5</UpperCorner></WGS84BoundingBox></FeatureType>",
+                    xml_escape(en), xml_escape(zh))
+            }).collect();
+            xml_response(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><WFS_Capabilities xmlns=\"http://www.opengis.net/wfs/2.0\" xmlns:ows=\"http://www.opengis.net/ows/1.1\" xmlns:waterhub=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\" version=\"2.0.0\"><ows:ServiceIdentification><ows:Title>Taiwan Water Hub WFS</ows:Title><ows:Abstract>Fifteen Taiwan water-resources categories. Cannot-judge categories return zero features; absence never means safe.</ows:Abstract></ows:ServiceIdentification><ows:OperationsMetadata><ows:Operation name=\"GetCapabilities\"/><ows:Operation name=\"DescribeFeatureType\"/><ows:Operation name=\"GetFeature\"/></ows:OperationsMetadata><FeatureTypeList>{types}</FeatureTypeList></WFS_Capabilities>"))
+        }
+        "describefeaturetype" => xml_response(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xsd:schema xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:gml=\"http://www.opengis.net/gml/3.2\" targetNamespace=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\" elementFormDefault=\"qualified\"><xsd:element name=\"feature\" type=\"waterhub:FeatureType\" xmlns:waterhub=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\"/><xsd:complexType name=\"FeatureType\"><xsd:sequence><xsd:element name=\"geometry\" type=\"gml:PointPropertyType\" minOccurs=\"0\"/><xsd:element name=\"name\" type=\"xsd:string\"/><xsd:element name=\"category\" type=\"xsd:string\"/><xsd:element name=\"county\" type=\"xsd:string\"/><xsd:element name=\"district\" type=\"xsd:string\"/><xsd:element name=\"value\" type=\"xsd:double\" minOccurs=\"0\"/><xsd:element name=\"unit\" type=\"xsd:string\"/><xsd:element name=\"status\" type=\"xsd:string\"/><xsd:element name=\"observed_at\" type=\"xsd:string\"/></xsd:sequence></xsd:complexType></xsd:schema>".into()),
+        "getfeature" => {
+            let type_names = q.get("typenames").or_else(|| q.get("typename"))
+                .cloned().unwrap_or_else(|| "all".into());
+            let cats: Vec<String> = if type_names == "all" {
+                CATEGORIES.iter().map(|s| s.to_string()).collect()
+            } else {
+                type_names.split(',').map(|t| t.trim().rsplit(':').next().unwrap_or("").to_string()).collect()
+            };
+            if cats.iter().any(|c| !CATEGORIES.contains(&c.as_str())) {
+                return ows_exception("unknown typeNames");
+            }
+            let (pts, _) = build_points_cached(&app).await;
+            let oq = OgcQ { limit: None, offset: None, bbox: q.get("bbox").cloned(),
+                q: q.get("q").cloned(), county: q.get("county").cloned(),
+                district: q.get("district").cloned() };
+            let mut rows: Vec<Value> = Vec::new();
+            for c in &cats { rows.extend(ogc_filter(pts.clone(), c, &oq)); }
+            let matched = rows.len();
+            let count = q.get("count").or_else(|| q.get("maxfeatures"))
+                .and_then(|s| s.parse::<usize>().ok()).unwrap_or(1000).clamp(1, 10000);
+            let start = q.get("startindex").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let page: Vec<Value> = rows.into_iter().skip(start).take(count).collect();
+            let fmt = q.get("outputformat").map(|s| s.to_lowercase()).unwrap_or_default();
+            if fmt.contains("json") || fmt.contains("geojson") {
+                let feats: Vec<Value> = page.iter().map(feature_geojson).collect();
+                ([(header::CONTENT_TYPE, "application/geo+json")],
+                 Json(json!({"type":"FeatureCollection","features":feats,
+                    "numberMatched":matched,"numberReturned":feats.len()}))).into_response()
+            } else {
+                let members: String = page.iter().map(|p| {
+                    let geom = match (p["lat"].as_f64(), p["lon"].as_f64()) {
+                        (Some(lat), Some(lon)) => format!("<waterhub:geometry><gml:Point srsName=\"urn:ogc:def:crs:OGC:1.3:CRS84\"><gml:pos>{lon} {lat}</gml:pos></gml:Point></waterhub:geometry>"),
+                        _ => String::new(),
+                    };
+                    let val = p["value"].as_f64().map(|v| format!("<waterhub:value>{v}</waterhub:value>")).unwrap_or_default();
+                    format!("<wfs:member><waterhub:feature gml:id=\"{}\">{geom}<waterhub:name>{}</waterhub:name><waterhub:category>{}</waterhub:category><waterhub:county>{}</waterhub:county><waterhub:district>{}</waterhub:district>{val}<waterhub:unit>{}</waterhub:unit><waterhub:status>{}</waterhub:status><waterhub:observed_at>{}</waterhub:observed_at></waterhub:feature></wfs:member>",
+                        xml_escape(p["id"].as_str().unwrap_or("")),
+                        xml_escape(p["name"].as_str().unwrap_or("")),
+                        xml_escape(p["category"].as_str().unwrap_or("")),
+                        xml_escape(p["county"].as_str().unwrap_or("")),
+                        xml_escape(p["district"].as_str().unwrap_or("")),
+                        xml_escape(p["unit"].as_str().unwrap_or("")),
+                        xml_escape(p["status"].as_str().unwrap_or("")),
+                        xml_escape(p["observed_at"].as_str().unwrap_or("")))
+                }).collect();
+                xml_response(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><wfs:FeatureCollection xmlns:wfs=\"http://www.opengis.net/wfs/2.0\" xmlns:gml=\"http://www.opengis.net/gml/3.2\" xmlns:waterhub=\"https://github.com/thorughbred78ai-svg/taiwan-water-hub\" numberMatched=\"{matched}\" numberReturned=\"{}\">{members}</wfs:FeatureCollection>", page.len()))
+            }
+        }
+        _ => ows_exception("unsupported WFS request"),
+    }
+}
+fn wms_bbox(q: &HashMap<String, String>) -> Option<(f64, f64, f64, f64)> {
+    let bb = parse_bbox(q.get("bbox")?)?;
+    let crs = q.get("crs").or_else(|| q.get("srs")).map(|s| s.to_uppercase()).unwrap_or_default();
+    // WMS 1.3.0 EPSG:4326 axis order is lat,lon; CRS:84 is lon,lat.
+    if crs.contains("4326") { Some((bb.1, bb.0, bb.3, bb.2)) } else { Some(bb) }
+}
+fn wms_layers(q: &HashMap<String, String>) -> Vec<String> {
+    let raw = q.get("layers").or_else(|| q.get("query_layers")).cloned().unwrap_or_else(|| "all".into());
+    if raw == "all" { CATEGORIES.iter().map(|s| s.to_string()).collect() }
+    else { raw.split(',').map(|t| t.trim().rsplit(':').next().unwrap_or("").to_string()).collect() }
+}
+async fn wms(State(app): State<App>, Query(raw): Query<HashMap<String, String>>) -> Response {
+    touch(&app).await;
+    let q = kv_lower(&raw);
+    let req = q.get("request").map(|s| s.to_lowercase()).unwrap_or_default();
+    match req.as_str() {
+        "getcapabilities" => {
+            let layers: String = CATEGORIES.iter().map(|c| {
+                let (zh, en) = category_title(c);
+                format!("<Layer queryable=\"1\"><Name>{c}</Name><Title>{} / {}</Title><CRS>EPSG:4326</CRS><CRS>CRS:84</CRS><EX_GeographicBoundingBox><westBoundLongitude>118.0</westBoundLongitude><eastBoundLongitude>122.1</eastBoundLongitude><southBoundLatitude>21.0</southBoundLatitude><northBoundLatitude>26.5</northBoundLatitude></EX_GeographicBoundingBox></Layer>",
+                    xml_escape(en), xml_escape(zh))
+            }).collect();
+            xml_response(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><WMS_Capabilities xmlns=\"http://www.opengis.net/wms\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.3.0\"><Service><Name>WMS</Name><Title>Taiwan Water Hub WMS</Title><Abstract>Fifteen Taiwan water-resources categories as point layers. Cannot-judge categories render no points; absence never means safe.</Abstract></Service><Capability><Request><GetCapabilities><Format>text/xml</Format></GetCapabilities><GetMap><Format>image/svg+xml</Format><Format>image/bmp</Format></GetMap><GetFeatureInfo><Format>application/json</Format></GetFeatureInfo></Request><Exception><Format>XML</Format></Exception><Layer><Title>Taiwan Water Hub</Title><CRS>EPSG:4326</CRS><CRS>CRS:84</CRS>{layers}</Layer></Capability></WMS_Capabilities>"))
+        }
+        "getmap" | "getfeatureinfo" => {
+            let cats = wms_layers(&q);
+            if cats.iter().any(|c| !CATEGORIES.contains(&c.as_str())) {
+                return ows_exception("unknown layers");
+            }
+            let Some(bb) = wms_bbox(&q) else { return ows_exception("invalid bbox") };
+            let width = q.get("width").and_then(|s| s.parse::<usize>().ok()).unwrap_or(800).clamp(64, 2048);
+            let height = q.get("height").and_then(|s| s.parse::<usize>().ok()).unwrap_or(600).clamp(64, 2048);
+            let (pts, _) = build_points_cached(&app).await;
+            let rows: Vec<Value> = pts.into_iter()
+                .filter(|p| cats.iter().any(|c| p["category"] == c.as_str()) && in_bbox(p, Some(bb)))
+                .collect();
+            if req == "getfeatureinfo" {
+                let px = q.get("i").or_else(|| q.get("x")).and_then(|s| s.parse::<f64>().ok()).unwrap_or(-1.0);
+                let py = q.get("j").or_else(|| q.get("y")).and_then(|s| s.parse::<f64>().ok()).unwrap_or(-1.0);
+                let mut best: Option<(f64, Value)> = None;
+                for p in &rows {
+                    let (lon, lat) = (p["lon"].as_f64().unwrap(), p["lat"].as_f64().unwrap());
+                    let x = (lon - bb.0) / (bb.2 - bb.0) * width as f64;
+                    let y = (bb.3 - lat) / (bb.3 - bb.1) * height as f64;
+                    let d = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
+                    if d <= 12.0 && best.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
+                        best = Some((d, feature_geojson(p)));
+                    }
+                }
+                let feats: Vec<Value> = best.into_iter().map(|(_, f)| f).collect();
+                return Json(json!({"type":"FeatureCollection","features":feats})).into_response();
+            }
+            let fmt = q.get("format").map(|s| s.to_lowercase()).unwrap_or_else(|| "image/svg+xml".into());
+            if fmt.contains("bmp") {
+                // 24-bit BMP point rendering (no image dependency).
+                let row_bytes = ((width * 3 + 3) / 4) * 4;
+                let img_size = row_bytes * height;
+                let mut bmp = Vec::with_capacity(54 + img_size);
+                bmp.extend_from_slice(b"BM");
+                bmp.extend_from_slice(&((54 + img_size) as u32).to_le_bytes());
+                bmp.extend_from_slice(&[0; 4]);
+                bmp.extend_from_slice(&54u32.to_le_bytes());
+                bmp.extend_from_slice(&40u32.to_le_bytes());
+                bmp.extend_from_slice(&(width as i32).to_le_bytes());
+                bmp.extend_from_slice(&(height as i32).to_le_bytes());
+                bmp.extend_from_slice(&1u16.to_le_bytes());
+                bmp.extend_from_slice(&24u16.to_le_bytes());
+                bmp.extend_from_slice(&[0; 24]);
+                bmp.extend_from_slice(&(img_size as u32).to_le_bytes());
+                bmp.extend_from_slice(&[0; 16]);
+                let mut pixels = vec![255u8; img_size];
+                for p in &rows {
+                    let (lon, lat) = (p["lon"].as_f64().unwrap(), p["lat"].as_f64().unwrap());
+                    let cx = ((lon - bb.0) / (bb.2 - bb.0) * width as f64) as i32;
+                    let cy = ((bb.3 - lat) / (bb.3 - bb.1) * height as f64) as i32;
+                    for dy in -3..=3 { for dx in -3..=3 {
+                        let (x, y) = (cx + dx, cy + dy);
+                        if x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height
+                            && dx * dx + dy * dy <= 9 {
+                            let row = height - 1 - y as usize;
+                            let i = row * row_bytes + x as usize * 3;
+                            let (b, g, r) = if p["status"] == "ok" { (199, 132, 2) } else { (148, 163, 184) };
+                            pixels[i] = b; pixels[i + 1] = g; pixels[i + 2] = r;
+                        }
+                    } }
+                }
+                bmp.extend_from_slice(&pixels);
+                ([(header::CONTENT_TYPE, "image/bmp")], bmp).into_response()
+            } else if fmt.contains("svg") {
+                let circles: String = rows.iter().map(|p| {
+                    let (lon, lat) = (p["lon"].as_f64().unwrap(), p["lat"].as_f64().unwrap());
+                    let x = (lon - bb.0) / (bb.2 - bb.0) * width as f64;
+                    let y = (bb.3 - lat) / (bb.3 - bb.1) * height as f64;
+                    let fill = if p["status"] == "ok" { "#0284c7" } else { "#94a3b8" };
+                    format!("<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"4\" fill=\"{fill}\"><title>{} ({})</title></circle>",
+                        xml_escape(p["name"].as_str().unwrap_or("")),
+                        xml_escape(p["category"].as_str().unwrap_or("")))
+                }).collect();
+                ([(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
+                 format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\"><rect width=\"100%\" height=\"100%\" fill=\"#f0f9ff\"/>{circles}</svg>")).into_response()
+            } else {
+                ows_exception("unsupported format; use image/svg+xml or image/bmp")
+            }
+        }
+        _ => ows_exception("unsupported WMS request"),
+    }
+}
+
 fn app_router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
@@ -1322,6 +1659,14 @@ fn app_router(app: App) -> Router {
         .route("/api/stats", get(api_stats))
         .route("/api/sewer", get(api_sewer))
         .route("/api/export.csv", get(api_csv))
+        .route("/ogc", get(ogc_landing))
+        .route("/ogc/conformance", get(ogc_conformance))
+        .route("/ogc/collections", get(ogc_collections))
+        .route("/ogc/collections/{id}", get(ogc_collection))
+        .route("/ogc/collections/{id}/items", get(ogc_items))
+        .route("/ogc/collections/{id}/items/{fid}", get(ogc_item))
+        .route("/wfs", get(wfs))
+        .route("/wms", get(wms))
         .with_state(app)
 }
 
@@ -1551,5 +1896,30 @@ mod tests {
         assert_eq!(rows[0]["value"], 500.0);
         assert!(rows[0]["lat"].is_null() && rows[0]["lon"].is_null());
         assert_eq!(rows[0]["unit"], "");
+    }
+
+    #[test]
+    fn ogc_geojson_bbox_and_xml_escape() {
+        let p = point("res-1","reservoir","<甲>水庫","桃園市","大溪區",
+            Some(24.8),Some(121.3),Some(55.0),"%","d".into(),"2026-12-27","s");
+        let f = feature_geojson(&p);
+        assert_eq!(f["type"], "Feature");
+        assert_eq!(f["geometry"]["coordinates"][0], 121.3);
+        assert_eq!(f["properties"]["status"], "ok");
+        assert!(in_bbox(&p, parse_bbox("121,24,122,25")));
+        assert!(!in_bbox(&p, parse_bbox("120,24,121,25")));
+        assert!(parse_bbox("bad").is_none());
+        assert_eq!(xml_escape("<a&b>"), "&lt;a&amp;b&gt;");
+        let c = collection_json("subsurface", 0);
+        assert_eq!(c["numberMatched"], 0);
+        assert_eq!(category_title("reservoir").1, "Reservoir storage");
+        // WMS 1.3 EPSG:4326 bbox is lat,lon and must be swapped
+        let mut q = HashMap::new();
+        q.insert("bbox".into(), "21,118,26.5,122.1".into());
+        q.insert("crs".into(), "EPSG:4326".into());
+        assert_eq!(wms_bbox(&q), Some((118.0, 21.0, 122.1, 26.5)));
+        q.insert("crs".into(), "CRS:84".into());
+        q.insert("bbox".into(), "118,21,122.1,26.5".into());
+        assert_eq!(wms_bbox(&q), Some((118.0, 21.0, 122.1, 26.5)));
     }
 }

@@ -19,6 +19,11 @@ cargo run --release        # http://127.0.0.1:8936
   (`all`/empty interleaves every category; response includes
   `by_category` matched statistics and bilingual `*_en` fields)
 - `GET /api/stats`, `GET /api/sewer`, `GET /api/export.csv`
+- OGC API - Features: `GET /ogc`, `/ogc/conformance`, `/ogc/collections`,
+  `/ogc/collections/{category}/items?limit=&offset=&bbox=&q=` (GeoJSON),
+  `/ogc/collections/{category}/items/{id}`
+- WFS 2.0: `GET /wfs?service=WFS&version=2.0.0&request=GetCapabilities|DescribeFeatureType|GetFeature&typeNames=waterhub:{category}&outputFormat=application/geo+json`
+- WMS 1.3: `GET /wms?service=WMS&version=1.3.0&request=GetCapabilities|GetMap|GetFeatureInfo&layers={category}&bbox=&crs=CRS:84&format=image/svg+xml`
 
 ## Limits / 限制
 Cannot judge never means safe/normal/compliant. Subsurface flow and

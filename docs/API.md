@@ -11,6 +11,19 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 | GET | `/api/stats` | Counts by category (all fifteen, incl. zero) and county |
 | GET | `/api/sewer` | NLMA sewer national statistics + county coverage cannot-judge |
 | GET | `/api/export.csv` | CSV (same filters, bilingual columns) |
+| GET | `/ogc` | OGC API - Features landing page (links) |
+| GET | `/ogc/conformance` | OGC conformance classes |
+| GET | `/ogc/collections` | Fifteen collections (one per category) |
+| GET | `/ogc/collections/{id}` | Collection metadata + extent |
+| GET | `/ogc/collections/{id}/items?limit=&offset=&bbox=minLon,minLat,maxLon,maxLat&q=&county=&district=` | GeoJSON FeatureCollection, numberMatched/Returned, next/prev links |
+| GET | `/ogc/collections/{id}/items/{featureId}` | Single GeoJSON Feature |
+| GET | `/wfs?service=WFS&version=2.0.0&request=GetCapabilities\|DescribeFeatureType\|GetFeature&typeNames=waterhub:reservoir&count=&startIndex=&bbox=&outputFormat=application/geo+json` | WFS 2.0; GetFeature GeoJSON or GML (default) |
+| GET | `/wms?service=WMS&version=1.3.0&request=GetCapabilities\|GetMap\|GetFeatureInfo&layers=reservoir,river&bbox=&crs=CRS:84&width=&height=&format=image/svg+xml` | WMS 1.3 point layers; GetMap SVG/BMP, GetFeatureInfo JSON nearest feature. EPSG:4326 bbox is lat,lon per WMS 1.3; CRS:84 is lon,lat |
+
+OGC/WFS/WMS layers are the fifteen categories. Cannot-judge
+categories (subsurface, reclaimed) publish empty collections/layers;
+absence never means safe/normal/compliant. Features without
+coordinates have `geometry: null` and are excluded by `bbox`.
 
 Point: `id, category, name, name_en, county, county_en, district,
 district_en, lat, lon, value, unit, unit_en, status(ok|cannot_judge),
