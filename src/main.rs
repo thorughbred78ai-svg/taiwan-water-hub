@@ -72,9 +72,23 @@
 //   - v1.6.0: drought/flood indicator dashboard /api/indicators.
 //     Reservoir storage-rate reference bands (unofficial, labelled),
 //     lowest reservoirs, 24h mean change, data completeness, effluent
-//     staleness. SPI cannot be computed without a long-term rainfall
-//     baseline and flood risk cannot be judged without official
-//     warning thresholds: both are cannot-judge, never "safe".
+//     staleness.
+//   - v1.7.0: SPI-1/3/6 from Open-Meteo ERA5 archive daily
+//     precipitation_sum (keyless, probed 2026-12-27): five
+//     representative points (Taipei/Taichung/Tainan/Kaohsiung/
+//     Hualien), 1991-2020 same-window baseline, gamma fit (Thom
+//     approximation to MLE, zero-rain probability mixed in) ->
+//     standard-normal SPI for the latest complete months. ERA5 is
+//     reanalysis, not CWA official observation, and SPI here is not
+//     an official drought warning. Flood: WRA warning-level dataset
+//     (opendata.wra.gov.tw 39ad439a, 200 stations, keyless) matched
+//     to IoW river stations by normalised name + basin/river
+//     disambiguation (same-name stations in other basins are
+//     ambiguous = cannot judge, never an alert); level1/2/3/none
+//     from the latest plausible non-forecast measurement; unmatched,
+//     ambiguous, missing/implausible or >24h-stale = cannot judge,
+//     never "safe". English-mode CJK scan fixes (title, district,
+//     timeseries names, ROC month labels).
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -127,6 +141,16 @@ const RIVER_FLOW: &str = "https://opendata.wra.gov.tw/api/v2/9332bd66-0213-4380-
 const TAP_PLANT_CSV: &str = "https://www.water.gov.tw/opendata/supp7.csv";
 const TAP_PLANT_RT: &str = "https://www.water.gov.tw/openapi/water-quality/realtime-plant";
 const TOWNS_EN: &str = include_str!("towns_en.json");
+// WRA river warning levels (200 stations, keyless JSON, probed v1.7.0)
+const FLOOD_THRESHOLDS: &str = "https://opendata.wra.gov.tw/api/v2/39ad439a-f7aa-4fd4-b1a7-e4622852cc69?format=JSON&size=1000";
+/// SPI representative points: (id, zh, en, region zh, region en, lat, lon)
+const SPI_POINTS: &[(&str, &str, &str, &str, &str, f64, f64)] = &[
+    ("taipei", "台北", "Taipei", "北部", "North", 25.04, 121.56),
+    ("taichung", "台中", "Taichung", "中部", "Central", 24.14, 120.68),
+    ("tainan", "台南", "Tainan", "南部", "South", 23.00, 120.21),
+    ("kaohsiung", "高雄", "Kaohsiung", "南部", "South", 22.62, 120.31),
+    ("hualien", "花蓮", "Hualien", "東部", "East", 23.99, 121.60),
+];
 /// Canonical category order (stats / All interleaving / UI).
 const CATEGORIES: &[&str] = &["reservoir","water_rights","river","groundwater",
     "subsurface","effluent","reclaimed","desalination","sewer",
@@ -166,6 +190,7 @@ fn norm_county(s: &str) -> String {
     t
 }
 fn county_en(county: &str) -> &'static str {
+    if county == "未知" { return "Unknown"; }
     COUNTIES.iter().find(|c| c.0 == county).map(|c| c.1).unwrap_or("")
 }
 fn county_centre(county: &str) -> Option<(f64, f64)> {
@@ -182,6 +207,8 @@ fn district_en(county: &str, district: &str) -> String {
     let district = district.trim();
     if district.is_empty() { return String::new(); }
     if district == county { return county_en(county).to_string(); }
+    // Muzha is a sub-area of Wenshan Dist., absent from the town table.
+    if district == "木柵區" { return "Muzha Dist.".into(); }
     let district = &district.replace('台', "臺");
     if let Some(v) = map.get(&format!("{county}{district}")) { return v.clone(); }
     for suf in ["鎮", "鄉", "市"] {
@@ -238,6 +265,9 @@ fn fnum(v: &Value) -> Option<f64> {
 struct App {
     cache: Arc<Mutex<HashMap<String, (Instant, String)>>>,
     built: Arc<Mutex<Option<(Instant, Vec<Value>, Vec<Value>)>>>,
+    /// SPI result cache (24h): avoids refetching 1991-2026 daily
+    /// ERA5 series (5 points) on every indicators request.
+    spi_cache: Arc<Mutex<Option<(Instant, Value)>>>,
     last_activity: Arc<Mutex<Instant>>,
 }
 
@@ -261,7 +291,8 @@ async fn curl_text(url: &str) -> Result<String, String> {
         // instead of caching/parsing it as zero rows.
         let expects_array = url.contains("format=JSON") || url.contains("iot.wra.gov.tw")
             || url.contains("openapi");
-        let expects_json = expects_array || url.contains("sta.colife.org.tw");
+        let expects_json = expects_array || url.contains("sta.colife.org.tw")
+            || url.contains("archive-api.open-meteo.com");
         let trimmed = body.trim_start();
         if expects_array && !trimmed.starts_with('[') {
             last_err = "upstream returned non-array body for a JSON array endpoint".into();
@@ -1689,19 +1720,19 @@ fn ts_stats(points: &[(String, Option<f64>)]) -> Value {
         "change_pct": if first != 0.0 { json!((change/first*1000.0).round()/10.0) } else { Value::Null },
         "trend": if change > 0.0 {"up"} else if change < 0.0 {"down"} else {"flat"}})
 }
-fn ts_response(category: &str, id: &str, name: &str, metric: &str, unit: &str,
+fn ts_response(category: &str, id: &str, name: &str, name_en: &str, metric: &str, unit: &str,
                points: Vec<(String, Option<f64>)>, source: &str,
                note_zh: &str, note_en: &str) -> Value {
     let stats = ts_stats(&points);
     let status = if stats["with_value"].as_u64().unwrap_or(0) >= 2 { "ok" } else { "cannot_judge" };
-    json!({"status":status,"category":category,"id":id,"name":name,
+    json!({"status":status,"category":category,"id":id,"name":name,"name_en":name_en,
         "metric":metric,"unit":unit,"source":source,
         "note_zh":note_zh,"note_en":note_en,"stats":stats,
         "points":points.iter().map(|(t, v)| json!({"t":t,"value":v})).collect::<Vec<_>>()})
 }
-fn ts_cannot(category: &str, id: &str, name: &str, metric: &str,
+fn ts_cannot(category: &str, id: &str, name: &str, name_en: &str, metric: &str,
              note_zh: &str, note_en: &str, latest: Option<Value>) -> Value {
-    json!({"status":"cannot_judge","category":category,"id":id,"name":name,
+    json!({"status":"cannot_judge","category":category,"id":id,"name":name,"name_en":name_en,
         "metric":metric,"unit":"","source":"","note_zh":note_zh,"note_en":note_en,
         "stats":ts_stats(&[]),"points":[],"latest":latest})
 }
@@ -1790,7 +1821,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                     let vs = &by_t[&t];
                     (t, Some((vs.iter().sum::<f64>() / vs.len() as f64 * 10.0).round() / 10.0))
                 }).collect();
-                return Ok(ts_response(&cat, "all", "All reservoirs (mean)", &metric, unit,
+                return Ok(ts_response(&cat, "all", "全水庫平均", "All reservoirs (mean)", &metric, unit,
                     points, "WRA open-data reservoir status + daily operations capacity",
                     "全水庫平均（各時點有回報且容量對接者，回報座數不一會影響平均）；蓄水率=有效蓄水量/容量；近24小時逐時",
                     "Mean across reservoirs reporting at each timestamp with matched capacity (reporting set varies); storage rate = effective storage / capacity; hourly, latest ~24 timestamps"));
@@ -1800,6 +1831,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                 .map(|s| s.trim_start_matches("res-").to_string())
                 .unwrap_or_else(|| id.trim_start_matches("res-").to_string());
             let name = point.as_ref().and_then(|p| p["name"].as_str()).unwrap_or(&rid).to_string();
+            let name_en = point.as_ref().and_then(|p| p["name_en"].as_str()).unwrap_or("").to_string();
             let mut sel: Vec<&Value> = rows.iter()
                 .filter(|r| r["reservoiridentifier"].as_str() == Some(rid.as_str())).collect();
             sel.sort_by_key(|r| r["observationtime"].as_str().unwrap_or("").to_string());
@@ -1813,7 +1845,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                 } else { fnum(&r[field]) };
                 (r["observationtime"].as_str().unwrap_or("").into(), v)
             }).collect();
-            Ok(ts_response(&cat, &format!("res-{rid}"), &name, &metric, unit, points,
+            Ok(ts_response(&cat, &format!("res-{rid}"), &name, &name_en, &metric, unit, points,
                 "WRA open-data reservoir status + daily operations capacity",
                 "近24小時逐時水情；蓄水率=有效蓄水量/每日營運容量，缺容量者無法判讀",
                 "Hourly status, latest ~24 timestamps; storage rate = effective storage / daily capacity; missing capacity = cannot judge"))
@@ -1824,7 +1856,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                 .map(|s| s.trim_start_matches("eff-").to_string())
                 .unwrap_or_else(|| id.trim_start_matches("eff-").to_string());
             if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_digit()) {
-                return Ok(ts_cannot(&cat, &id, "", "discharge",
+                return Ok(ts_cannot(&cat, &id, "", "", "discharge",
                     "請提供 id=eff-{datastreamId}（見 /api/points?category=effluent）",
                     "Provide id=eff-{datastreamId} (see /api/points?category=effluent)", point));
             }
@@ -1842,7 +1874,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
             }
             points.reverse();
             let name = point.as_ref().and_then(|p| p["name"].as_str()).unwrap_or(&sid).to_string();
-            Ok(ts_response(&cat, &format!("eff-{sid}"), &name, "discharge", "m3", points,
+            Ok(ts_response(&cat, &format!("eff-{sid}"), &name, "", "discharge", "m3", points,
                 "STA SensorThings wastewater-discharge observations (NLMA via NCHC CKAN wra04)",
                 "污水放水量感測歷史觀測；放水量不等於放流水水質合格；測站新鮮度不一",
                 "Wastewater-discharge sensor observation history; volume is not effluent-quality compliance; freshness varies"))
@@ -1863,7 +1895,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                     }
                 }
                 points.sort_by(|a, b| a.0.cmp(&b.0));
-                return Ok(ts_response(&cat, "national", "National sewer GHG", "ghg",
+                return Ok(ts_response(&cat, "national", "全國下水道溫室氣體", "National sewer GHG", "ghg",
                     "10k tCO2e/year", points, "NLMA sewer cloud GHG inventory",
                     "全國公共污水處理廠溫室氣體盤查年系列",
                     "National public wastewater plant GHG inventory, annual"));
@@ -1887,12 +1919,20 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
             if let Ok((b, _, _)) = fetch_cached_sewer(app, &nos_url, None).await {
                 if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&b) {
                     for r in &rows {
-                        points.push((r["YearMonth"].as_str().unwrap_or("").into(),
-                                     snum(&r[field])));
+                        // YearMonth is ROC-labelled ("115年01月"); normalise
+                        // to Gregorian YYYY-MM so EN mode shows no CJK.
+                        let ym = r["YearMonth"].as_str().unwrap_or("");
+                        let digits: Vec<i64> = ym.split(|c: char| !c.is_ascii_digit())
+                            .filter(|x| !x.is_empty())
+                            .filter_map(|x| x.parse().ok()).collect();
+                        let label = if digits.len() >= 2 && digits[0] < 1000 {
+                            format!("{}-{:02}", digits[0] + 1911, digits[1])
+                        } else { ym.to_string() };
+                        points.push((label, snum(&r[field])));
                     }
                 }
             }
-            Ok(ts_response(&cat, "national", "National sewer statistics", &metric, unit,
+            Ok(ts_response(&cat, "national", "全國下水道統計", "National sewer statistics", &metric, unit,
                 points, "NLMA sewer cloud monthly statistics",
                 "全國公共污水處理廠月統計（當年度）；縣市普及率無法判讀",
                 "National public wastewater plant monthly statistics (current year); county coverage cannot be judged"))
@@ -1911,9 +1951,9 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                 .and_then(|(b, _, _)| serde_json::from_str::<Value>(&b).ok())
                 .and_then(|v| v.as_array().cloned()).unwrap_or_default();
             let point = find_point(&pts);
-            // Resolve the series key from id/q/point.
-            let key = if !query.is_empty() { query.clone() }
-                else if let Some(p) = &point {
+            // Resolve the series key from the matched point first (an
+            // English-name query must not become the key), else id/q.
+            let key = if let Some(p) = &point {
                     match cat.as_str() {
                         "industrial_water" => p["id"].as_str().unwrap_or("")
                             .rsplit('-').next().unwrap_or("").into(),
@@ -1921,7 +1961,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                         "tap_water" => p["county"].as_str().unwrap_or("").into(),
                         _ => p["name"].as_str().unwrap_or("").into(),
                     }
-                } else { id.clone() };
+                } else if !query.is_empty() { query.clone() } else { id.clone() };
             let mut points: Vec<(String, Option<f64>)> = Vec::new();
             let mut name = key.clone();
             for r in &rows {
@@ -1989,6 +2029,36 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
             }
             points.sort_by(|a, b| a.0.cmp(&b.0));
             points.dedup_by(|a, b| a.0 == b.0);
+            // Bilingual series name even when resolved by code/county key
+            // (plant proper nouns keep name_en empty -> zh shown in EN).
+            let (name, name_en) = match cat.as_str() {
+                "industrial_water" => {
+                    let (zh, en) = match key.as_str() {
+                        "1" => ("北部", "Northern"), "2" => ("中部", "Central"),
+                        "3" => ("南部", "Southern"), "4" => ("東部", "Eastern"),
+                        _ => ("其他（含離島）", "Other (incl. offshore islands)"),
+                    };
+                    (format!("{zh}工業用水（區域彙總）"),
+                     format!("{en} industrial water use (regional aggregate)"))
+                }
+                "domestic_water" | "tap_water" => {
+                    let county = COUNTIES.iter()
+                        .find(|c| c.0 == key || c.1 == key).map(|c| c.0)
+                        .or_else(|| COUNTY_CODES.iter().find(|c| c.0 == key).map(|c| c.1))
+                        .unwrap_or("");
+                    if county.is_empty() {
+                        (name, point.as_ref().and_then(|p| p["name_en"].as_str())
+                            .unwrap_or("").to_string())
+                    } else if cat == "domestic_water" {
+                        (format!("{county}生活用水"),
+                         format!("{} domestic water", county_en(county)))
+                    } else {
+                        (format!("{county}自來水生活用水"),
+                         format!("{} tap-water domestic use", county_en(county)))
+                    }
+                }
+                _ => (name, String::new()),
+            };
             let unit = match (cat.as_str(), metric.as_str()) {
                 ("industrial_water", _) => "million m3/year",
                 ("domestic_water", "per_capita") | ("tap_water", "per_capita") => "L/person/day",
@@ -1999,7 +2069,7 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
                 ("desalination_plant", "operation_days") => "days/year",
                 _ => "10k m3/year",
             };
-            Ok(ts_response(&cat, &key, &name, &metric, unit, points,
+            Ok(ts_response(&cat, &key, &name, &name_en, &metric, unit, points,
                 "WRA open data annual series (see /api/sources for dataset)",
                 "年度系列（核定年/最新年報）；非即時，勿與即時值混加；工業/生活用水為統計估算",
                 "Annual series (approved/report years); not realtime, do not mix with realtime values; industrial/domestic are statistical estimates"))
@@ -2019,7 +2089,9 @@ async fn build_timeseries(app: &App, q: &TsQ) -> Result<Value, (StatusCode, Valu
             };
             let pname = point.as_ref().and_then(|p| p["name"].as_str())
                 .unwrap_or("").to_string();
-            Ok(ts_cannot(&cat, &id, &pname, &metric, nz, ne, point))
+            let pname_en = point.as_ref().and_then(|p| p["name_en"].as_str())
+                .unwrap_or("").to_string();
+            Ok(ts_cannot(&cat, &id, &pname, &pname_en, &metric, nz, ne, point))
         }
     }
 }
@@ -2098,10 +2170,455 @@ fn parse_iso_epoch(s: &str) -> Option<i64> {
     let days = era * 146097 + doe - 719468;
     Some(days * 86400 + h * 3600 + mi * 60 + sec - offset)
 }
+// ---- v1.7.0 SPI (Open-Meteo ERA5) + flood warning levels (WRA) ----
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+        _ => 30,
+    }
+}
+/// (year, month, day) in Asia/Taipei for an epoch second.
+fn taipei_ymd(epoch: i64) -> (i64, i64, i64) {
+    let days = (epoch + 8 * 3600).div_euclid(86400);
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+fn shift_month(y: i64, m: i64, delta: i64) -> (i64, i64) {
+    let t = y * 12 + (m - 1) + delta;
+    (t.div_euclid(12), t.rem_euclid(12) + 1)
+}
+/// Monthly precipitation sums from an Open-Meteo archive body:
+/// (year, month) -> (sum_mm, non-null day count).
+fn monthly_precip(body: &str) -> HashMap<(i64, i64), (f64, i64)> {
+    let mut out: HashMap<(i64, i64), (f64, i64)> = HashMap::new();
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return out };
+    let (Some(times), Some(vals)) = (v["daily"]["time"].as_array(),
+        v["daily"]["precipitation_sum"].as_array()) else { return out };
+    for (t, val) in times.iter().zip(vals.iter()) {
+        let Some(t) = t.as_str() else { continue };
+        let (Ok(y), Ok(m)) = (t.get(0..4).unwrap_or("").parse::<i64>(),
+                              t.get(5..7).unwrap_or("").parse::<i64>()) else { continue };
+        if let Some(x) = val.as_f64() {
+            if x.is_finite() && x >= 0.0 {
+                let e = out.entry((y, m)).or_default();
+                e.0 += x; e.1 += 1;
+            }
+        }
+    }
+    out
+}
+/// Sum of `months` calendar months ending at (y, m); None unless every
+/// month is fully covered (no missing/null days).
+fn window_rain(monthly: &HashMap<(i64, i64), (f64, i64)>,
+               y: i64, m: i64, months: i64) -> Option<f64> {
+    let mut sum = 0.0;
+    for i in 0..months {
+        let (yy, mm) = shift_month(y, m, -i);
+        let (s, n) = monthly.get(&(yy, mm))?;
+        if *n != days_in_month(yy, mm) { return None; }
+        sum += s;
+    }
+    Some(sum)
+}
+fn ln_gamma(mut x: f64) -> f64 {
+    // Lanczos approximation (g=7).
+    const C: [f64; 9] = [0.99999999999980993, 676.5203681218851,
+        -1259.1392167224028, 771.32342877765313, -176.61502916214059,
+        12.507343278686905, -0.13857109526572012, 9.984369578019572e-6,
+        1.5056327351493116e-7];
+    if x < 0.5 {
+        return (std::f64::consts::PI / (std::f64::consts::PI * x).sin()).ln()
+            - ln_gamma(1.0 - x);
+    }
+    x -= 1.0;
+    let mut a = C[0];
+    for (i, c) in C.iter().enumerate().skip(1) { a += c / (x + i as f64); }
+    let t = x + 7.5;
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+}
+/// Regularised lower incomplete gamma P(a, x) (series / continued
+/// fraction, Numerical Recipes gammp).
+fn gamma_p(a: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    if x < a + 1.0 {
+        let (mut ap, mut sum, mut del) = (a, 1.0 / a, 1.0 / a);
+        for _ in 0..1000 {
+            ap += 1.0; del *= x / ap; sum += del;
+            if del.abs() < sum.abs() * 1e-15 { break; }
+        }
+        (sum * (-x + a * x.ln() - ln_gamma(a)).exp()).clamp(0.0, 1.0)
+    } else {
+        let (mut b, mut c) = (x + 1.0 - a, 1e300);
+        let mut d = 1.0 / b;
+        let mut h = d;
+        for i in 1..1000 {
+            let an = -(i as f64) * (i as f64 - a);
+            b += 2.0;
+            d = an * d + b; if d.abs() < 1e-300 { d = 1e-300; }
+            c = b + an / c; if c.abs() < 1e-300 { c = 1e-300; }
+            d = 1.0 / d;
+            let del = d * c; h *= del;
+            if (del - 1.0).abs() < 1e-15 { break; }
+        }
+        (1.0 - (-x + a * x.ln() - ln_gamma(a)).exp() * h).clamp(0.0, 1.0)
+    }
+}
+/// Inverse standard-normal CDF (Acklam's rational approximation).
+fn norm_inv(p: f64) -> f64 {
+    let p = p.clamp(1e-10, 1.0 - 1e-10);
+    const A: [f64; 6] = [-3.969683028665376e+01, 2.209460984245205e+02,
+        -2.759285104469687e+02, 1.383577518672690e+02,
+        -3.066479806614716e+01, 2.506628277459239e+00];
+    const B: [f64; 5] = [-5.447609879822406e+01, 1.615858368580409e+02,
+        -1.556989798598866e+02, 6.680131188771972e+01,
+        -1.328068155288572e+01];
+    const C: [f64; 6] = [-7.784894002430293e-03, -3.223964580411365e-01,
+        -2.400758277161838e+00, -2.549732539343734e+00,
+        4.374664141464968e+00, 2.938163982698783e+00];
+    const D: [f64; 4] = [7.784695709041462e-03, 3.224671290700398e-01,
+        2.445134137142996e+00, 3.754408661907416e+00];
+    let (plow, phigh) = (0.02425, 1.0 - 0.02425);
+    if p < plow {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p > phigh {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else {
+        let q = p - 0.5; let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    }
+}
+/// SPI from a baseline sample: gamma fit on positive values (Thom
+/// approximation to maximum likelihood), zero-rain probability q
+/// mixed in: H(x) = q + (1-q) * G(x); SPI = Phi^-1(H).
+/// Returns (spi, alpha, beta, q).
+fn spi_from_baseline(baseline: &[f64], current: f64) -> Option<(f64, f64, f64, f64)> {
+    if baseline.len() < 20 || !current.is_finite() || current < 0.0 { return None; }
+    let pos: Vec<f64> = baseline.iter().cloned().filter(|x| *x > 0.0).collect();
+    if pos.len() < 10 { return None; }
+    let q = 1.0 - pos.len() as f64 / baseline.len() as f64;
+    let mean = pos.iter().sum::<f64>() / pos.len() as f64;
+    let a_stat = mean.ln() - pos.iter().map(|x| x.ln()).sum::<f64>() / pos.len() as f64;
+    if !(a_stat > 0.0) || !mean.is_finite() { return None; }
+    let alpha = (1.0 + (1.0 + 4.0 * a_stat / 3.0).sqrt()) / (4.0 * a_stat);
+    let beta = mean / alpha;
+    let h = if current <= 0.0 { q } else { q + (1.0 - q) * gamma_p(alpha, current / beta) };
+    let spi = norm_inv(h.clamp(0.001, 0.999));
+    Some(((spi * 100.0).round() / 100.0, alpha, beta, q))
+}
+fn spi_class(spi: f64) -> (&'static str, &'static str) {
+    if spi >= 2.0 { ("極端潮濕", "extremely wet") }
+    else if spi >= 1.5 { ("非常潮濕", "very wet") }
+    else if spi >= 1.0 { ("中度潮濕", "moderately wet") }
+    else if spi > -1.0 { ("接近正常", "near normal") }
+    else if spi > -1.5 { ("中度乾旱", "moderately dry") }
+    else if spi > -2.0 { ("嚴重乾旱", "severely dry") }
+    else { ("極端乾旱", "extremely dry") }
+}
+fn round1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+
+async fn build_spi(app: &App) -> Value {
+    {
+        let c = app.spi_cache.lock().unwrap();
+        if let Some((t, v)) = &*c {
+            if t.elapsed().as_secs() < 86400 {
+                let mut v = v.clone();
+                v["cache_age_secs"] = json!(t.elapsed().as_secs());
+                return v;
+            }
+        }
+    }
+    let (ty, tm, _) = taipei_ymd(now_epoch());
+    let (mut end_y, mut end_m) = shift_month(ty, tm, -1); // latest complete month
+    let end_date = format!("{end_y:04}-{end_m:02}-{:02}", days_in_month(end_y, end_m));
+    // Fetch all five points in parallel (36 years daily each).
+    let mut set = tokio::task::JoinSet::new();
+    for (i, pt) in SPI_POINTS.iter().enumerate() {
+        let url = format!("https://archive-api.open-meteo.com/v1/archive?latitude={}&longitude={}&start_date=1991-01-01&end_date={end_date}&daily=precipitation_sum&timezone=Asia%2FTaipei", pt.5, pt.6);
+        set.spawn(async move { (i, curl_text(&url).await) });
+    }
+    let mut bodies: Vec<Option<String>> = vec![None; SPI_POINTS.len()];
+    let mut errors: Vec<Option<String>> = vec![None; SPI_POINTS.len()];
+    while let Some(r) = set.join_next().await {
+        if let Ok((i, res)) = r {
+            match res { Ok(b) => bodies[i] = Some(b), Err(e) => errors[i] = Some(e) }
+        }
+    }
+    let monthlies: Vec<Option<HashMap<(i64, i64), (f64, i64)>>> = bodies.iter()
+        .map(|b| b.as_ref().map(|b| monthly_precip(b))
+            .filter(|m| !m.is_empty())).collect();
+    // Step back if ERA5 has not published the latest complete month yet.
+    for _ in 0..6 {
+        let ok = monthlies.iter().flatten()
+            .all(|m| window_rain(m, end_y, end_m, 3).is_some());
+        if ok || monthlies.iter().all(|m| m.is_none()) { break; }
+        (end_y, end_m) = shift_month(end_y, end_m, -1);
+    }
+    let mut points = Vec::new();
+    let mut ok_points = 0usize;
+    for (i, pt) in SPI_POINTS.iter().enumerate() {
+        let (id, zh, en, rzh, ren, lat, lon) = *pt;
+        let mut scales = serde_json::Map::new();
+        let mut primary: Option<Value> = None;
+        if let Some(monthly) = &monthlies[i] {
+            for months in [1i64, 3, 6] {
+                let baseline: Vec<f64> = (1991..=2020)
+                    .filter_map(|y| window_rain(monthly, y, end_m, months)).collect();
+                let current = window_rain(monthly, end_y, end_m, months);
+                if let (Some(cur), Some((spi, alpha, beta, q))) =
+                    (current, current.and_then(|c| spi_from_baseline(&baseline, c))) {
+                    let (sy, sm) = shift_month(end_y, end_m, -(months - 1));
+                    let (czh, cen) = spi_class(spi);
+                    let entry = json!({"spi":spi,"class_zh":czh,"class_en":cen,
+                        "rain_mm":round1(cur),
+                        "period":format!("{sy:04}-{sm:02}..{end_y:04}-{end_m:02}"),
+                        "baseline":format!("1991-2020 same {months}-month window ending month {end_m:02}"),
+                        "baseline_mean_mm":round1(baseline.iter().sum::<f64>() / baseline.len() as f64),
+                        "baseline_n":baseline.len(),
+                        "gamma_alpha":(alpha*1000.0).round()/1000.0,
+                        "gamma_beta":(beta*1000.0).round()/1000.0,
+                        "zero_probability":(q*1000.0).round()/1000.0});
+                    if months == 3 { primary = Some(entry.clone()); }
+                    scales.insert(format!("spi_{months}"), entry);
+                }
+            }
+        }
+        let grid = bodies[i].as_ref()
+            .and_then(|b| serde_json::from_str::<Value>(b).ok())
+            .map(|v| (v["latitude"].clone(), v["longitude"].clone()));
+        let mut p = json!({"id":id,"name_zh":zh,"name_en":en,
+            "region_zh":rzh,"region_en":ren,"lat":lat,"lon":lon,
+            "grid_lat":grid.as_ref().map(|g| g.0.clone()).unwrap_or(Value::Null),
+            "grid_lon":grid.as_ref().map(|g| g.1.clone()).unwrap_or(Value::Null),
+            "status": if primary.is_some() {"ok"} else {"cannot_judge"},
+            "error": errors[i], "scales": scales});
+        if let Some(pr) = &primary {
+            ok_points += 1;
+            p["spi"] = pr["spi"].clone();
+            p["class_zh"] = pr["class_zh"].clone();
+            p["class_en"] = pr["class_en"].clone();
+            p["rain_mm"] = pr["rain_mm"].clone();
+            p["period"] = pr["period"].clone();
+            p["baseline"] = pr["baseline"].clone();
+            p["baseline_mean_mm"] = pr["baseline_mean_mm"].clone();
+        } else {
+            p["spi"] = Value::Null; p["rain_mm"] = Value::Null;
+            p["period"] = json!(format!("..{end_y:04}-{end_m:02}"));
+            p["baseline"] = json!("1991-2020 same 3-month window");
+        }
+        points.push(p);
+    }
+    let result = json!({
+        "status": if ok_points > 0 { "ok" } else { "cannot_judge" },
+        "scale": "SPI-3 (primary); SPI-1/SPI-6 in scales",
+        "period": points.iter().find(|p| p["status"] == "ok")
+            .map(|p| p["period"].clone()).unwrap_or(Value::Null),
+        "baseline": "1991-2020, same calendar window each year (30 samples)",
+        "method": "gamma fit on positive baseline sums (Thom approximation to MLE), zero-rain probability mixed in, CDF -> standard normal (Acklam inverse)",
+        "method_zh": "基準期同窗雨量和以 gamma 分布擬合（Thom 近似 MLE，混入零雨機率），CDF 轉標準常態得 SPI",
+        "source": "Open-Meteo ERA5 archive daily precipitation_sum (keyless)",
+        "note_zh": "ERA5 再分析資料（Open-Meteo），非中央氣象署官方觀測；代表點網格雨量非縣市平均；本 SPI 非官方乾旱警戒，正式資訊以氣象署/水利署公告為準；抓不到或月份不完整時標無法判讀，不假造",
+        "note_en": "ERA5 reanalysis via Open-Meteo, not official CWA observation; representative grid points, not county averages; this SPI is not an official drought warning — official CWA/WRA notices prevail; missing/incomplete months are cannot-judge, never fabricated",
+        "points": points, "cache_age_secs": 0});
+    if result["status"] == "ok" {
+        *app.spi_cache.lock().unwrap() = Some((Instant::now(), result.clone()));
+        result
+    } else {
+        // Serve a stale cached result rather than nothing, labelled.
+        let c = app.spi_cache.lock().unwrap();
+        if let Some((t, v)) = &*c {
+            let mut v = v.clone();
+            v["stale"] = json!(true);
+            v["cache_age_secs"] = json!(t.elapsed().as_secs());
+            return v;
+        }
+        result
+    }
+}
+
+/// Normalise a station/basin name for matching: drop parenthetical
+/// suffixes and -NB (NB-IoT duplicate sensor) suffix, whitespace,
+/// full-width forms, and common variant characters.
+fn norm_station(s: &str) -> String {
+    let mut t = String::new();
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '(' | '（' => depth += 1,
+            ')' | '）' => depth = (depth - 1).max(0),
+            _ if depth > 0 => {}
+            '０'..='９' => t.push((b'0' + (c as u32 - '０' as u32) as u8) as char),
+            'Ａ'..='Ｚ' => t.push((b'A' + (c as u32 - 'Ａ' as u32) as u8) as char),
+            'ａ'..='ｚ' => t.push((b'a' + (c as u32 - 'ａ' as u32) as u8) as char),
+            '－' => t.push('-'),
+            c if c.is_whitespace() => {}
+            '臺' => t.push('台'),
+            '巖' => t.push('岩'),
+            '裡' | '裏' => t.push('里'),
+            '峯' => t.push('峰'),
+            '汙' | '汚' => t.push('污'),
+            c => t.push(c),
+        }
+    }
+    if let Some(stripped) = t.strip_suffix("-NB") { t = stripped.to_string(); }
+    t
+}
+/// Warning level for a value against level1/2/3 thresholds (any may be
+/// unset in the dataset; "none" = below the lowest set threshold).
+fn flood_level(value: f64, t1: Option<f64>, t2: Option<f64>, t3: Option<f64>)
+    -> &'static str {
+    if t1.map(|t| value >= t).unwrap_or(false) { "level1" }
+    else if t2.map(|t| value >= t).unwrap_or(false) { "level2" }
+    else if t3.map(|t| value >= t).unwrap_or(false) { "level3" }
+    else { "none" }
+}
+
+async fn build_flood(app: &App, now: i64) -> Value {
+    let (threshold_b, river_b) = tokio::join!(
+        fetch_cached(app, FLOOD_THRESHOLDS), fetch_cached(app, IOW_RIVER));
+    let thresholds: Vec<Value> = threshold_b.as_ref().ok()
+        .and_then(|(b, _, _)| serde_json::from_str::<Value>(b).ok())
+        .and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let river: Vec<Value> = river_b.as_ref().ok()
+        .and_then(|(b, _, _)| serde_json::from_str::<Value>(b).ok())
+        .and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let mut by_name: HashMap<String, Vec<&Value>> = HashMap::new();
+    for s in &river {
+        by_name.entry(norm_station(s["Name"].as_str().unwrap_or("")))
+            .or_default().push(s);
+    }
+    let (mut matched, mut unmatched, mut ambiguous, mut no_value,
+         mut stale_cannot, mut judged, mut stale_over_3h, mut variant_judged)
+        = (0, 0, 0, 0, 0, 0, 0, 0);
+    let mut level_counts: HashMap<&str, usize> = HashMap::new();
+    let mut alerts: Vec<Value> = Vec::new();
+    let mut unmatched_names: Vec<Value> = Vec::new();
+    for r in &thresholds {
+        let name = r["水位站名"].as_str().unwrap_or("");
+        let basin = r["流域名稱"].as_str().unwrap_or("");
+        let river_name = r["河川名稱"].as_str().unwrap_or("");
+        let (t1, t2, t3) = (fnum(&r["一級警戒水位"]), fnum(&r["二級警戒水位"]),
+                            fnum(&r["三級警戒水位"]));
+        let empty: Vec<&Value> = Vec::new();
+        let cand = by_name.get(&norm_station(name)).unwrap_or(&empty);
+        // Basin/river disambiguation: same-name stations in other
+        // basins must never produce an alert for this threshold row.
+        let mut pool: Vec<&Value> = cand.iter().cloned().filter(|s| {
+            let b = norm_station(s["BasinName"].as_str().unwrap_or(""));
+            !b.is_empty() && (b == norm_station(basin) || b == norm_station(river_name))
+        }).collect();
+        if pool.is_empty() && !cand.is_empty()
+            && cand.iter().all(|s| s["BasinName"].as_str().unwrap_or("").is_empty()) {
+            pool = cand.clone();
+        }
+        if pool.is_empty() {
+            if cand.is_empty() { unmatched += 1; } else { ambiguous += 1; }
+            unmatched_names.push(json!({"station":name,"basin":basin,"river":river_name,
+                "reason": if cand.is_empty() {"no IoW station with this name"}
+                          else {"same-name IoW station(s) in a different basin; ambiguous"}}));
+            continue;
+        }
+        matched += 1;
+        // Plausible non-forecast measurement; prefer WRA-admin exact-name
+        // stations (county/NB duplicates can use a different datum).
+        let mut best: Option<((bool, bool, String, bool), f64, &Value, String)> = None;
+        for s in &pool {
+            let Some(meas) = s["Measurements"].as_array() else { continue };
+            for m in meas {
+                let mname = m["Name"].as_str().unwrap_or("");
+                if mname.contains("預測") || mname.contains("old")
+                    || mname.contains("空高") { continue; }
+                let Some(mut v) = fnum(&m["Value"]) else { continue };
+                match m["SIUnit"].as_str().unwrap_or("m") {
+                    "m" | "M" | "" => {}
+                    "cm" => v /= 100.0,
+                    _ => continue,
+                }
+                if !v.is_finite() || v <= -999.0 || v.abs() >= 10000.0 { continue; }
+                let ts = m["TimeStamp"].as_str().unwrap_or("").to_string();
+                // WRA-admin + exact station name first: -NB / parenthetical
+                // variant sensors can use a different datum (probed
+                // 2026-12-27: NB duplicates offset by +4..+16 m at some
+                // stations, which would fabricate level-1 alerts), so
+                // variants are only a fallback when the exact station
+                // has no plausible measurement.
+                let score = (s["AdminName"].as_str().unwrap_or("").contains("水利署"),
+                             s["Name"].as_str().unwrap_or("") == name,
+                             ts.clone(), mname == "水位");
+                if best.as_ref().map(|(bs, _, _, _)| score > *bs).unwrap_or(true) {
+                    best = Some((score, v, s, ts));
+                }
+            }
+        }
+        let Some((_, value, station, ts)) = best else { no_value += 1; continue };
+        let age = parse_iso_epoch(&ts).map(|t| now - t);
+        if age.map(|a| a > 86400 || a < -3600).unwrap_or(true) {
+            stale_cannot += 1; continue;
+        }
+        judged += 1;
+        let variant = station["Name"].as_str().unwrap_or("") != name;
+        if variant { variant_judged += 1; }
+        if age.map(|a| a > 3 * 3600).unwrap_or(false) { stale_over_3h += 1; }
+        let level = flood_level(value, t1, t2, t3);
+        *level_counts.entry(level).or_default() += 1;
+        if level != "none" {
+            alerts.push(json!({"station":name,
+                "river_station":station["Name"],"basin":basin,"river":river_name,
+                "county":norm_county(station["CountyName"].as_str().unwrap_or("")),
+                "county_en":county_en(&norm_county(station["CountyName"].as_str().unwrap_or(""))),
+                "value_m":(value*1000.0).round()/1000.0,
+                "threshold_m": match level { "level1" => t1, "level2" => t2, _ => t3 },
+                "level":level,"level1_m":t1,"level2_m":t2,"level3_m":t3,
+                "observed_at":ts,"age_secs":age,
+                "match_type": if variant {"variant_station"} else {"exact_station"}}));
+        }
+    }
+    alerts.sort_by(|a, b| a["level"].as_str().cmp(&b["level"].as_str()));
+    let status = if judged > 0 { "ok" } else { "cannot_judge" };
+    json!({
+        "status": status,
+        "threshold_stations": thresholds.len(),
+        "river_stations": river.len(),
+        "matched": matched, "unmatched": unmatched, "ambiguous": ambiguous,
+        "matched_no_plausible_value": no_value,
+        "stale_over_24h_cannot_judge": stale_cannot,
+        "judged": judged, "stale_over_3h": stale_over_3h,
+        "variant_station_judged": variant_judged,
+        "cannot_judge": thresholds.len() - judged,
+        "levels": {"none":level_counts.get("none").copied().unwrap_or(0),
+            "level3":level_counts.get("level3").copied().unwrap_or(0),
+            "level2":level_counts.get("level2").copied().unwrap_or(0),
+            "level1":level_counts.get("level1").copied().unwrap_or(0)},
+        "alerts": alerts,
+        "unmatched_stations": unmatched_names,
+        "source": "WRA open-data warning levels (39ad439a) + IoW river stations, keyless",
+        "note_zh": "警戒判定：水利署警戒水位值（200 站）以站名正規化（括號/-NB/異體字）比對 IoW 河川即時水位，並以流域/河川消歧（同名不同流域列無法判讀，絕不誤報）；取最新合理非預測量測（哨兵/異常值排除）；精確站名優先，-NB/括號變體站僅作備援（基準可能不同，alerts 標 match_type）；未比對、歧義、無合理值或量測逾 24 小時者無法判讀，絕不標安全；none 僅表示低於該站已設定之最低警戒門檻，非官方洪水警戒發布，正式資訊以水利署公告為準",
+        "note_en": "Warning judgement: WRA warning levels (200 stations) matched to IoW realtime river levels by normalised station name (parentheses/-NB/variant characters) with basin/river disambiguation (same-name stations in other basins are cannot-judge, never an alert); latest plausible non-forecast measurement (sentinel/implausible values excluded); exact station name preferred, -NB/parenthetical variant stations are fallback only (datum may differ; alerts carry match_type); unmatched, ambiguous, implausible or >24h-stale stations are cannot-judge, never safe; none only means below the lowest threshold set for that station; not an official flood warning — WRA notices prevail",
+        "error": threshold_b.as_ref().err().cloned().or_else(|| river_b.as_ref().err().cloned()),
+    })
+}
+
 async fn api_indicators(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
     let (pts, sources) = build_points_cached(&app).await;
     let now = now_epoch();
+    let (spi, flood) = tokio::join!(build_spi(&app), build_flood(&app, now));
     // Reservoir storage bands (unofficial reference bands)
     let mut reservoirs: Vec<Value> = pts.iter()
         .filter(|p| p["category"] == "reservoir").cloned().collect();
@@ -2161,12 +2678,10 @@ async fn api_indicators(State(app): State<App>) -> Json<Value> {
         "generated_at": now,
         "overall": {
             "level": if severe > 0 { "attention" } else if low > 0 { "monitor" } else { "monitor" },
-            "note_zh": "整體等級僅依水庫蓄水率參考分級彙總，非官方乾旱/洪水警戒；無警戒不等於安全",
-            "note_en": "Overall level summarises unofficial storage reference bands only; it is not an official drought/flood warning, and no warning never means safe"},
+            "note_zh": "整體等級僅依水庫蓄水率參考分級彙總，非官方乾旱/洪水警戒；SPI 為 ERA5 再分析計算、洪水為警戒水位比對判定，皆非官方警戒發布；無警戒不等於安全",
+            "note_en": "Overall level summarises unofficial storage reference bands only; SPI is computed from ERA5 reanalysis and flood levels from warning-threshold matching — neither is an official warning, and no warning never means safe"},
         "drought": {
-            "spi": {"status":"cannot_judge",
-                "note_zh":"SPI 需長期降雨基準（氣候平均/分布），未找到免金鑰基準資料，無法計算，不以蓄水率冒充 SPI",
-                "note_en":"SPI needs a long-term rainfall baseline; no keyless baseline found, so SPI cannot be computed and storage rate is not presented as SPI"},
+            "spi": spi,
             "reservoir_storage": {
                 "reservoirs": reservoirs.len(), "with_rate": rates.len(),
                 "cannot_judge": reservoirs.len() - rates.len(),
@@ -2179,11 +2694,10 @@ async fn api_indicators(State(app): State<App>) -> Json<Value> {
                 "mean_24h": ts.as_ref().map(|v| v["stats"].clone()).unwrap_or(Value::Null),
                 "band_note_zh":"蓄水率分級（<20/20-40/40-60/60-80/>=80）為本平台參考分級，非水利署官方乾旱警戒燈號",
                 "band_note_en":"Storage bands (<20/20-40/40-60/60-80/>=80) are this platform's reference bands, not official WRA drought warning levels"}},
-        "flood": {
-            "status":"cannot_judge",
-            "note_zh":"河川洪水風險需各站官方警戒水位，未找到免金鑰警戒門檻資料，無法判讀洪水風險；以下僅測站量測分布與資料新鮮度（哨兵/異常值已排除並計數；各站基準/單位不一，數值不可直接比較），不代表安全",
-            "note_en":"Flood risk needs official per-station warning levels; no keyless thresholds found, so flood risk cannot be judged. Below is measurement distribution/freshness only (sentinel/implausible values excluded and counted; datum/units vary by station, so values are not directly comparable), never a safety claim",
-            "river": dist("river"), "groundwater": dist("groundwater")},
+        "flood": flood,
+        "measurement_distribution": {"river": dist("river"), "groundwater": dist("groundwater"),
+            "note_en":"Measurement distribution/freshness only (sentinel/implausible values excluded and counted; datum/units vary by station, so values are not directly comparable), never a safety claim",
+            "note_zh":"僅測站量測分布與資料新鮮度（哨兵/異常值已排除並計數；各站基準/單位不一，數值不可直接比較），不代表安全"},
         "effluent_freshness": {"stations":eff.len(),"stale_over_24h_or_unknown":eff_stale,
             "note_zh":"放水量感測新鮮度；放水量不等於水質合格",
             "note_en":"Discharge-sensor freshness; volume is not quality compliance"},
@@ -2219,6 +2733,7 @@ fn app_router(app: App) -> Router {
 async fn main() {
     let app = App { cache: Arc::new(Mutex::new(HashMap::new())),
                     built: Arc::new(Mutex::new(None)),
+                    spi_cache: Arc::new(Mutex::new(None)),
                     last_activity: Arc::new(Mutex::new(Instant::now())) };
     let last = app.last_activity.clone();
     let router = app_router(app);
@@ -2480,12 +2995,77 @@ mod tests {
         assert_eq!(ts_stats(&[])["trend"], "cannot_judge");
         let cat = ts_catalog();
         assert!(cat["series"].as_array().unwrap().len() >= 10);
-        let r = ts_response("reservoir", "all", "All", "storage_pct", "%",
+        let r = ts_response("reservoir", "all", "All", "All", "storage_pct", "%",
             pts, "s", "n", "n");
         assert_eq!(r["status"], "ok");
         assert_eq!(r["points"][1]["value"], Value::Null);
     }
 
+    #[test]
+    fn spi_gamma_and_norm_inv() {
+        // gamma CDF known values: P(1,x)=1-e^-x; P(2,1)=1-2/e
+        assert!((gamma_p(1.0, 1.0) - (1.0 - (-1.0f64).exp())).abs() < 1e-9);
+        assert!((gamma_p(2.0, 1.0) - (1.0 - 2.0 / std::f64::consts::E)).abs() < 1e-9);
+        assert_eq!(gamma_p(2.0, 0.0), 0.0);
+        assert!((norm_inv(0.5)).abs() < 1e-9);
+        assert!((norm_inv(0.975) - 1.959964).abs() < 1e-5);
+        assert!((norm_inv(0.025) + 1.959964).abs() < 1e-5);
+        // baseline ~ gamma-ish sample; current at mean -> SPI near 0,
+        // very dry -> negative, very wet -> positive, monotone.
+        let base: Vec<f64> = (0..30).map(|i| 200.0 + (i as f64) * 20.0).collect();
+        let mean = base.iter().sum::<f64>() / 30.0;
+        let (spi_mean, alpha, beta, q) = spi_from_baseline(&base, mean).unwrap();
+        assert!(spi_mean.abs() < 0.35, "{spi_mean}");
+        assert!(alpha > 0.0 && beta > 0.0 && q == 0.0);
+        assert!(spi_from_baseline(&base, 50.0).unwrap().0 < -1.5);
+        assert!(spi_from_baseline(&base, 1500.0).unwrap().0 > 1.5);
+        assert!(spi_from_baseline(&base, 300.0).unwrap().0
+            < spi_from_baseline(&base, 600.0).unwrap().0);
+        // zero-rain baseline entries mix in via q; too-short baseline fails
+        let mut with_zero = base.clone(); with_zero[0] = 0.0; with_zero[1] = 0.0;
+        let (_, _, _, q) = spi_from_baseline(&with_zero, 0.0).unwrap();
+        assert!((q - 2.0 / 30.0).abs() < 1e-9);
+        assert!(spi_from_baseline(&base[..10], 100.0).is_none());
+        assert_eq!(spi_class(-2.5).1, "extremely dry");
+        assert_eq!(spi_class(0.0).1, "near normal");
+        assert_eq!(taipei_ymd(0), (1970, 1, 1));
+        assert_eq!(shift_month(2026, 1, -1), (2025, 12));
+        assert_eq!(days_in_month(2024, 2), 29);
+    }
+    #[test]
+    fn spi_monthly_window_requires_full_coverage() {
+        // Sep-Nov 2026 full, one null day in Oct -> window None
+        let mut times = Vec::new(); let mut vals = Vec::new();
+        for (m, dim) in [(9, 30), (10, 31), (11, 30)] {
+            for d in 1..=dim {
+                times.push(format!("2026-{m:02}-{d:02}"));
+                vals.push(if m == 10 && d == 1 { Value::Null } else { json!(1.0) });
+            }
+        }
+        let body = json!({"daily":{"time":times,"precipitation_sum":vals}}).to_string();
+        let monthly = monthly_precip(&body);
+        assert_eq!(window_rain(&monthly, 2026, 11, 1), Some(30.0));
+        assert_eq!(window_rain(&monthly, 2026, 11, 3), None);
+        assert_eq!(window_rain(&monthly, 2026, 10, 1), None);
+    }
+    #[test]
+    fn flood_level_and_station_norm() {
+        assert_eq!(flood_level(10.5, Some(10.5), Some(8.3), Some(5.4)), "level1");
+        assert_eq!(flood_level(9.0, Some(10.5), Some(8.3), Some(5.4)), "level2");
+        assert_eq!(flood_level(6.0, Some(10.5), Some(8.3), Some(5.4)), "level3");
+        assert_eq!(flood_level(5.0, Some(10.5), Some(8.3), Some(5.4)), "none");
+        // unset level3: below level2 is none (lowest set threshold)
+        assert_eq!(flood_level(6.0, Some(10.5), Some(8.3), None), "none");
+        assert_eq!(flood_level(9.0, Some(10.5), None, None), "none");
+        assert_eq!(norm_station("牛鬥(3)"), "牛鬥");
+        assert_eq!(norm_station("竹林大橋(左岸)"), "竹林大橋");
+        assert_eq!(norm_station("台北橋-NB"), norm_station("臺北橋"));
+        assert_eq!(norm_station("大津橋(1) -NB"), "大津橋");
+        assert_eq!(norm_station("秀姑巒溪"), "秀姑巒溪".replace('巒', "巒"));
+        assert_eq!(norm_station("Ａ１２站"), "A12站");
+        assert_eq!(county_en("未知"), "Unknown");
+        assert_eq!(district_en("臺北市", "木柵區"), "Muzha Dist.");
+    }
     #[test]
     fn indicator_bands_median_percentile_epoch() {
         assert_eq!(storage_band(10.0), "severe_low");

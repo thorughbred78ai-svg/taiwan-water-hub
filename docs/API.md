@@ -14,7 +14,7 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 | GET | `/api/timeseries` | Time-series catalogue |
 | GET | `/api/timeseries?category=reservoir&id=res-{id}\|all&metric=storage_pct` | Reservoir hourly series (~24 timestamps); also effluent STA history, sewer monthly/GHG, annual industrial/domestic/tap/desalination series. River/groundwater history = cannot_judge (latest only) |
 | GET | `/api/timeseries.csv?category=&id=&metric=` | Time series CSV |
-| GET | `/api/indicators` | Drought/flood indicator dashboard: reservoir storage reference bands (unofficial), lowest reservoirs, 24h mean change, completeness, effluent staleness. SPI and flood risk = cannot_judge (no keyless rainfall baseline / warning thresholds), never safe |
+| GET | `/api/indicators` | Drought/flood dashboard: storage reference bands (unofficial), lowest reservoirs, 24h mean change, completeness, effluent staleness, `drought.spi` SPI-1/3/6 (ERA5), `flood` warning-level judgement (WRA thresholds × IoW), `measurement_distribution` |
 | GET | `/ogc` | OGC API - Features landing page (links) |
 | GET | `/ogc/conformance` | OGC conformance classes |
 | GET | `/ogc/collections` | Fifteen collections (one per category) |
@@ -45,5 +45,25 @@ Subsurface/reclaimed have no points (cannot judge, see sources);
 river_flow points have `value: null` (flow cannot be judged);
 desalination/desalination_plant have no coordinates (list/search).
 
-類別共十五類（見上）；`category=all` 為全部類別交錯回傳；
+`/api/indicators.drought.spi`: `status ok|cannot_judge`, primary SPI-3
+plus `scales.spi_1/spi_3/spi_6` per point (Taipei/Taichung/Tainan/
+Kaohsiung/Hualien): `spi, class_zh/en, rain_mm, period, baseline`
+(1991-2020 same window), `baseline_mean_mm, baseline_n, gamma_alpha/
+beta, zero_probability`; top-level `method/method_zh, source,
+note_zh/en, cache_age_secs` (24h in-memory cache). ERA5 reanalysis via
+Open-Meteo — not CWA official, not an official drought warning.
+`/api/indicators.flood`: `status ok|cannot_judge, threshold_stations,
+river_stations, matched, unmatched, ambiguous,
+matched_no_plausible_value, stale_over_24h_cannot_judge, judged,
+stale_over_3h, variant_station_judged, cannot_judge, levels{none,level3,level2,level1},
+alerts[]` (station, river_station, basin, river, county(_en),
+value_m, threshold_m, level, level1/2/3_m, observed_at, age_secs, match_type),
+`unmatched_stations[]` with reasons, bilingual notes. Matching:
+normalised name (parentheses/-NB/variant characters) + basin/river
+disambiguation; latest plausible non-forecast measurement;
+unmatched/ambiguous/implausible/>24h-stale = cannot judge, never safe.
+
+指標：SPI 為 ERA5 再分析（非氣象署官方/官方乾旱警戒），1991-2020
+基準 gamma 擬合；洪水為警戒水位比對判定，未比對/歧義/舊值無法
+判讀。類別共十五類（見上）；`category=all` 為全部類別交錯回傳；
 無法判讀 ≠ 安全/正常/合格，限制詳見 README 與 `/api/sources` 雙語說明。

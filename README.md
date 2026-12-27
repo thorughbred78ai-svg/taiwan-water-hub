@@ -11,9 +11,16 @@ CSV export, plus OGC API - Features, WFS 2.0 and WMS 1.3 standard
 interfaces (v1.4.0), time-series charts (v1.5.0: reservoir hourly,
 effluent history, sewer monthly, annual water-use/desalination series;
 river/groundwater history cannot be judged from the latest-only IoW feed),
-and a drought/flood indicator dashboard (v1.6.0: storage reference bands,
-lowest reservoirs, completeness; SPI/flood risk cannot be judged without
-keyless baselines/thresholds). "All categories" interleaves every category so the map,
+and a drought/flood indicator dashboard (v1.6.0 storage reference bands,
+lowest reservoirs, completeness; v1.7.0 adds SPI-1/3/6 from Open-Meteo
+ERA5 reanalysis — 1991-2020 baseline, gamma fit, five representative
+points, not CWA official and not an official drought warning — and
+flood warning-level judgement matching WRA warning levels (200
+stations) to IoW realtime river levels by normalised name + basin
+disambiguation; unmatched/ambiguous/stale stations are cannot-judge,
+never safe). English mode was full-page CJK-scanned in v1.7.0: only
+proper nouns (plant/station names, basemap labels) and the language
+toggle remain in Chinese. "All categories" interleaves every category so the map,
 list and statistics all represent every category (fixed in v1.3.0).
 Bilingual zh-TW / English UI; in English mode only proper nouns
 (plant/station names) stay in Chinese. Creator: HHHuang. MIT.
@@ -55,6 +62,8 @@ curl -s "http://127.0.0.1:8936/wms?service=WMS&version=1.3.0&request=GetCapabili
 | Desalination plants | Plant operation (62990, DD020), 2025 actual production, 26 plants | Snapshot, no coordinates |
 | River flow | Flow-station registry (22223, DD026), 100 existing stations | Locations only; realtime flow cannot judge |
 | Tap-water plants | Taiwan Water Corp plant list (36602, 487 plants, TWD97) + realtime quality (48 plants) | Live quality (turbidity), no feed timestamp |
+| SPI-1/3/6 | Open-Meteo ERA5 archive daily precipitation, Taipei/Taichung/Tainan/Kaohsiung/Hualien grid points, 1991-2020 baseline | Reanalysis, not CWA official; not an official drought warning |
+| Flood warning levels | WRA warning-level dataset (200 stations) × IoW realtime river levels | Matched by name+basin; unmatched/ambiguous/>24h-stale = cannot judge |
 
 The water-use group follows the reference catalogue at
 <https://maoredman.github.io/water_alliance_data_platform/pages/data_resource_use.html>;
@@ -101,6 +110,12 @@ MapLibre GL 地圖（縮放/拖曳/popup）、關鍵字＋縣市＋區＋類別�
   （2 個縣市代碼上游重複者無法判讀）、自來水 2025 縣市每人每日用水量
   （供水普及率無法判讀）、海水淡化廠 2025 實際造水量（無座標）、
   河川流量現存測站位置（即時流量無法判讀）、台水淨水場清單。
+- 指標儀表板（v1.7.0）：SPI-1/3/6 以 Open-Meteo ERA5 再分析日雨量計算
+  （北中南東五代表點、1991-2020 同期基準、gamma 擬合；非氣象署官方
+  觀測、非官方乾旱警戒）；洪水以水利署警戒水位值（200 站）比對 IoW
+  河川即時水位判定一/二/三級警戒或未達警戒（站名正規化＋流域消歧，
+  未比對/歧義/逾 24 小時舊值標無法判讀，絕不標安全）。英文模式已全頁
+  CJK 掃描，僅專有名詞（廠站名、底圖地名）與語言切換鈕保留中文。
 - 伏流/再生水：未找到免金鑰資料，標無法判讀並附官方入口，絕不假造、
   絕不標示安全/正常/合格。彙總標記為約略中心，非取水/工廠位置。
 - 參考目錄舊 `data.wra.gov.tw` 連結實測失效（HTTP 000），改用
