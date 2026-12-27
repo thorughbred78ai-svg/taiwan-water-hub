@@ -18,7 +18,14 @@ points, not CWA official and not an official drought warning — and
 flood warning-level judgement matching WRA warning levels (200
 stations) to IoW realtime river levels by normalised name + basin
 disambiguation; unmatched/ambiguous/stale stations are cannot-judge,
-never safe). English mode was full-page CJK-scanned in v1.7.0: only
+never safe), and WRA official water pages (v1.8.0: major-reservoir
+daily level/storage hydrographs — this year / last year / five-year
+average for Xinshan, Feitsui, Shihmen, Baoshan, Baoshan II and combined
+Baoshan storage; drought early-warning publication date + official map
+image, with structured regional lights cannot-judge because they exist
+only in the image; river warning stations by county/basin with current
+level and level 1/2/3 thresholds, no fragment timestamp; latest-water
+official subpage links). English mode was full-page CJK-scanned in v1.7.0: only
 proper nouns (plant/station names, basemap labels) and the language
 toggle remain in Chinese. "All categories" interleaves every category so the map,
 list and statistics all represent every category (fixed in v1.3.0).
@@ -37,6 +44,7 @@ curl -s "http://127.0.0.1:8936/api/points?category=all"
 curl -s "http://127.0.0.1:8936/api/points?category=tap_plant&q=plant"
 curl -s "http://127.0.0.1:8936/api/timeseries?category=reservoir&id=all&metric=storage_pct"
 curl -s http://127.0.0.1:8936/api/indicators
+curl -s "http://127.0.0.1:8936/api/wra-water?reservoir=shihmen&metric=level&county=68"
 curl -s http://127.0.0.1:8936/ogc/collections
 curl -s "http://127.0.0.1:8936/ogc/collections/reservoir/items?limit=5"
 curl -s "http://127.0.0.1:8936/wfs?service=WFS&version=2.0.0&request=GetCapabilities"
@@ -63,6 +71,10 @@ curl -s "http://127.0.0.1:8936/wms?service=WMS&version=1.3.0&request=GetCapabili
 | River flow | Flow-station registry (22223, DD026), 100 existing stations | Locations only; realtime flow cannot judge |
 | Tap-water plants | Taiwan Water Corp plant list (36602, 487 plants, TWD97) + realtime quality (48 plants) | Live quality (turbidity), no feed timestamp |
 | SPI-1/3/6 | Open-Meteo ERA5 archive daily precipitation, Taipei/Taichung/Tainan/Kaohsiung/Hualien grid points, 1991-2020 baseline | Reanalysis, not CWA official; not an official drought warning |
+| Reservoir hydrographs | WRA major-reservoir daily level/storage JSON (6 series incl. combined) | Live; this/last year + five-year average |
+| Drought early-warning lights | WRA EarlyWarning page + official map image | Live date/map; structured regional lights cannot judge |
+| River warning information | WRA RiverWarning county/basin fragments | Live stations/thresholds; no timestamp |
+| Latest water information | WRA latest-water index page | Live official subpage links |
 | Flood warning levels | WRA warning-level dataset (200 stations) × IoW realtime river levels | Matched by name+basin; unmatched/ambiguous/>24h-stale = cannot judge |
 
 The water-use group follows the reference catalogue at
@@ -80,7 +92,7 @@ Corp and other authorities prevail.
 
 `GET /api/health` · `GET /api/sources` ·
 `GET /api/points?category=all|…&county=&district=&q=&limit=` ·
-`GET /api/stats` · `GET /api/sewer` · `GET /api/export.csv` ·
+`GET /api/stats` · `GET /api/sewer` · `GET /api/wra-water` · `GET /api/export.csv` ·
 OGC API - Features (`/ogc`, `/ogc/collections/{id}/items` GeoJSON) ·
 WFS 2.0 (`/wfs`, GeoJSON/GML) · WMS 1.3 (`/wms`, SVG/BMP GetMap +
 JSON GetFeatureInfo) — see
@@ -110,6 +122,11 @@ MapLibre GL 地圖（縮放/拖曳/popup）、關鍵字＋縣市＋區＋類別�
   （2 個縣市代碼上游重複者無法判讀）、自來水 2025 縣市每人每日用水量
   （供水普及率無法判讀）、海水淡化廠 2025 實際造水量（無座標）、
   河川流量現存測站位置（即時流量無法判讀）、台水淨水場清單。
+- 水利署水情（v1.8.0）：主要水庫水位/蓄水量日歷線（新山/翡翠/石門/
+  寶山/寶二及寶山+寶二合併蓄水量，今年/去年/五年平均）；水情燈號官方
+  發布日期與枯旱預警圖（分區燈號僅圖檔，結構化狀態無法判讀）；河川水情
+  依縣市流域站名/目前水位/一二三級警戒（官方片段無時間戳）；最新水情
+  五個官方子頁入口。
 - 指標儀表板（v1.7.0）：SPI-1/3/6 以 Open-Meteo ERA5 再分析日雨量計算
   （北中南東五代表點、1991-2020 同期基準、gamma 擬合；非氣象署官方
   觀測、非官方乾旱警戒）；洪水以水利署警戒水位值（200 站）比對 IoW

@@ -7,3 +7,4 @@ curl -s "$BASE/api/points?category=all&limit=15"; echo
 curl -s "$BASE/api/points?category=tap_plant&limit=5"; echo
 curl -s "$BASE/api/stats"; echo
 curl -s "$BASE/api/indicators"; echo
+curl -s "$BASE/api/wra-water?reservoir=shihmen&metric=level&county=68"; echo

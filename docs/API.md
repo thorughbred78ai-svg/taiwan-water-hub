@@ -14,6 +14,7 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 | GET | `/api/timeseries` | Time-series catalogue |
 | GET | `/api/timeseries?category=reservoir&id=res-{id}\|all&metric=storage_pct` | Reservoir hourly series (~24 timestamps); also effluent STA history, sewer monthly/GHG, annual industrial/domestic/tap/desalination series. River/groundwater history = cannot_judge (latest only) |
 | GET | `/api/timeseries.csv?category=&id=&metric=` | Time series CSV |
+| GET | `/api/wra-water?reservoir=shihmen&metric=level\|storage&county=68` | WRA official pages: major-reservoir daily hydrograph (this/last year + five-year average, 365 points), drought early-warning date/map, river warning stations by county/basin, latest-water links |
 | GET | `/api/indicators` | Drought/flood dashboard: storage reference bands (unofficial), lowest reservoirs, 24h mean change, completeness, effluent staleness, `drought.spi` SPI-1/3/6 (ERA5), `flood` warning-level judgement (WRA thresholds × IoW), `measurement_distribution` |
 | GET | `/ogc` | OGC API - Features landing page (links) |
 | GET | `/ogc/conformance` | OGC conformance classes |
@@ -63,6 +64,7 @@ normalised name (parentheses/-NB/variant characters) + basin/river
 disambiguation; latest plausible non-forecast measurement;
 unmatched/ambiguous/implausible/>24h-stale = cannot judge, never safe.
 
+`/api/wra-water`: `reservoir_hydrograph{status,reservoir,name_zh/en,metric,unit,year,points[{mmdd,this_year,last_year,five_year_avg,is_fake}],latest,latest_non_fake,reservoirs[],official_url,data_urls[],note_zh/en}` (level m; storage million m3 converted from upstream 10k m3; combined Baoshan is storage only), `early_warning{status,published_roc_date,published_date,map_image_url,download_url,regional_status=cannot_judge,definitions[]}` (regional lights only in official image), `river_warning{status,county_code,county(_en),counties[],basins[{basin,stations[{river,station,current_level_m,level1_m,level2_m,level3_m,status,observed_at=null}]}],station_count,alert_count,cannot_judge_count}`, `latest_water{status,links[5]}`. County accepts WRA code, zh or English name; default Taoyuan (68).
 指標：SPI 為 ERA5 再分析（非氣象署官方/官方乾旱警戒），1991-2020
 基準 gamma 擬合；洪水為警戒水位比對判定，未比對/歧義/舊值無法
 判讀。類別共十五類（見上）；`category=all` 為全部類別交錯回傳；

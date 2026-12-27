@@ -89,6 +89,19 @@
 //     ambiguous, missing/implausible or >24h-stale = cannot judge,
 //     never "safe". English-mode CJK scan fixes (title, district,
 //     timeseries names, ROC month labels).
+//   - v1.8.0: WRA official water pages /api/wra-water (probed live
+//     2026-12-27, keyless): reservoir hydrographs for Xinshan/Feitsui/
+//     Shihmen/Baoshan/Baoshan II (+combined storage) from
+//     www.wra.gov.tw/main_data/*His.json + *Avg*His.json (365 daily
+//     points: this year, last year, five-year average; level m,
+//     storage converted 10k m3 -> million m3; isFake flags kept and
+//     latest non-fake reported separately); drought early-warning
+//     page (published ROC date + official map image; per-region
+//     lights exist only in the image, so structured regional status
+//     is cannot_judge, never OCR-guessed); river warning page via
+//     getRiverCity/getRiverBasin fragments by county (station,
+//     current level, level1/2/3 thresholds; fragment has no
+//     timestamp); latest-water index page official subpage links.
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
@@ -142,6 +155,10 @@ const TAP_PLANT_CSV: &str = "https://www.water.gov.tw/opendata/supp7.csv";
 const TAP_PLANT_RT: &str = "https://www.water.gov.tw/openapi/water-quality/realtime-plant";
 const TOWNS_EN: &str = include_str!("towns_en.json");
 // WRA river warning levels (200 stations, keyless JSON, probed v1.7.0)
+const WRA_HYDROGRAPH_PAGE: &str = "https://www.wra.gov.tw/wranb/wranb/chart_zh.html";
+const WRA_EARLY_WARNING: &str = "https://www.wra.gov.tw/EarlyWarning.aspx?n=18804&sms=9114";
+const WRA_RIVER_WARNING: &str = "https://www.wra.gov.tw/RiverWarning.aspx?n=46048";
+const WRA_LATEST_WATER: &str = "https://www.wra.gov.tw/cl.aspx?n=46044";
 const FLOOD_THRESHOLDS: &str = "https://opendata.wra.gov.tw/api/v2/39ad439a-f7aa-4fd4-b1a7-e4622852cc69?format=JSON&size=1000";
 /// SPI representative points: (id, zh, en, region zh, region en, lat, lon)
 const SPI_POINTS: &[(&str, &str, &str, &str, &str, f64, f64)] = &[
@@ -1278,12 +1295,14 @@ async fn health(State(app): State<App>) -> Json<Value> {
 }
 async fn api_sources(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
-    let (_pts, sources) = build_points_cached(&app).await;
+    let (_pts, mut sources) = build_points_cached(&app).await;
+    sources.extend(wra_sources());
     Json(json!({"sources":sources,"note":"cannot_judge means no keyless data; never means safe/normal/compliant"}))
 }
 async fn api_points(State(app): State<App>, Query(p): Query<PointsQ>) -> Json<Value> {
     touch(&app).await;
-    let (pts, sources) = build_points_cached(&app).await;
+    let (pts, mut sources) = build_points_cached(&app).await;
+    sources.extend(wra_sources());
     let total = pts.len();
     let all = p.category.as_deref().map(|c| c.is_empty() || c == "all").unwrap_or(true);
     let mut rows = filter_points(pts, &p);
@@ -2706,6 +2725,240 @@ async fn api_indicators(State(app): State<App>) -> Json<Value> {
     }))
 }
 
+
+// ---- v1.8.0 WRA official water pages ----
+const HYDROGRAPHS: &[(&str,&str,&str,Option<&str>,Option<&str>,&str,&str)] = &[
+    ("xinshan","新山水庫","Xinshan Reservoir",Some("ShinWaterHis.json"),Some("ShinAvgWaterHis.json"),"ShinWaterRateHis.json","ShinAvgRateHis.json"),
+    ("feitsui","翡翠水庫","Feitsui Reservoir",Some("EmeraldWaterHis.json"),Some("EmeraldAvgWaterHis.json"),"EmeraldWaterRateHis.json","EmeraldAvgRateHis.json"),
+    ("shihmen","石門水庫","Shihmen Reservoir",Some("ShihmenWaterHis.json"),Some("ShihmenAvgWaterHis.json"),"ShihmenWaterRateHis.json","ShihmenAvgRateHis.json"),
+    ("baoshan","寶山水庫","Baoshan Reservoir",Some("PoWaterHis.json"),Some("PoAvgWaterHis.json"),"PoWaterRateHis.json","PoAvgRateHis.json"),
+    ("baoshan2","寶二水庫","Baoshan Second Reservoir",Some("Po2WaterHis.json"),Some("Po2AvgWaterHis.json"),"Po2WaterRateHis.json","Po2AvgRateHis.json"),
+    ("baoshan_combined","寶山+寶二","Baoshan + Baoshan Second",None,None,"PoPo2WaterRateHis.json","PoPo2AvgRateHis.json"),
+];
+const RIVER_COUNTIES: &[(&str,&str,&str)] = &[
+    ("66","臺中市","Taichung"),("63","臺北市","Taipei"),("65","新北市","New Taipei"),
+    ("67","臺南市","Tainan"),("68","桃園市","Taoyuan"),("64","高雄市","Kaohsiung"),
+    ("09007","連江縣","Lienchiang"),("09020","金門縣","Kinmen"),("10002","宜蘭縣","Yilan"),
+    ("10007","彰化縣","Changhua"),("10008","南投縣","Nantou"),("10009","雲林縣","Yunlin"),
+    ("10013","屏東縣","Pingtung"),("10014","臺東縣","Taitung"),("10015","花蓮縣","Hualien"),
+    ("10016","澎湖縣","Penghu"),("10017","基隆市","Keelung"),("10018","新竹市","Hsinchu City"),
+    ("10005","苗栗縣","Miaoli"),("10004","新竹縣","Hsinchu County"),("10020","嘉義市","Chiayi City"),
+    ("10010","嘉義縣","Chiayi County")];
+fn wra_sources() -> Vec<Value> {
+    vec![
+        json!({"category":"wra_hydrograph","name_zh":"主要水庫水位/蓄水量歷線","name_en":"Major reservoir level/storage hydrographs","status":"live","count":6,"official_url":WRA_HYDROGRAPH_PAGE,"note_zh":"新山/翡翠/石門/寶山/寶二（+寶山寶二合併蓄水量）今年/去年/五年平均日歷線；GET /api/wra-water","note_en":"Xinshan/Feitsui/Shihmen/Baoshan/Baoshan II (+combined storage) daily this-year/last-year/five-year-average hydrographs; GET /api/wra-water","error":null}),
+        json!({"category":"wra_early_warning","name_zh":"水情燈號","name_en":"Drought early-warning lights","status":"live","count":1,"official_url":WRA_EARLY_WARNING,"note_zh":"官方發布日期與枯旱預警圖；分區燈號僅在圖檔，結構化分區狀態無法判讀不猜測","note_en":"Official publication date and drought-warning map; regional lights exist only in the image, structured regional status cannot be judged","error":null}),
+        json!({"category":"wra_river_warning","name_zh":"河川水情資訊","name_en":"River warning information","status":"live","count":0,"official_url":WRA_RIVER_WARNING,"note_zh":"依縣市/流域即時站名、目前水位與一二三級警戒；官方片段無時間戳","note_en":"Stations by county/basin with current level and level 1/2/3 thresholds; official fragment has no timestamp","error":null}),
+        json!({"category":"wra_latest","name_zh":"最新水情","name_en":"Latest water information","status":"live","count":5,"official_url":WRA_LATEST_WATER,"note_zh":"水利署最新水情官方子頁入口（燈號/蓄水情形圖/一覽表/水庫/河川）","note_en":"Official WRA latest-water subpage links (lights/storage map/table/reservoir/river)","error":null}),
+    ]
+}
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new(); let mut tag = false;
+    for c in s.chars() {
+        match c { '<' => tag = true, '>' => { tag = false; out.push(' '); }
+            _ if !tag => out.push(c), _ => {} }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+        .replace("&amp;", "&").replace("&nbsp;", " ")
+}
+fn attr_value<'a>(s: &'a str, attr: &str) -> Option<&'a str> {
+    for q in ['"', '\''] {
+        let pat = format!("{attr}={q}");
+        if let Some(i) = s.find(&pat) {
+            let rest = &s[i + pat.len()..];
+            if let Some(j) = rest.find(q) { return Some(&rest[..j]); }
+        }
+    }
+    None
+}
+fn number_after(s: &str, label: &str) -> Option<f64> {
+    let i = s.find(label)? + label.len();
+    let tail: String = s[i..].chars().take(40).collect();
+    let start = tail.find(|c: char| c.is_ascii_digit() || c == '-' || c == '.')?;
+    let num: String = tail[start..].chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+    num.parse().ok()
+}
+fn merge_hydrograph(this_body: &str, avg_body: &str, metric: &str) -> Vec<Value> {
+    let this: Vec<Value> = serde_json::from_str(this_body).unwrap_or_default();
+    let avg: Vec<Value> = serde_json::from_str(avg_body).unwrap_or_default();
+    let scale = if metric == "storage" { 0.01 } else { 1.0 }; // 10k m3 -> million m3
+    let conv = |v: &Value| fnum(v).filter(|x| x.is_finite() && *x != 0.0)
+        .map(|x| (x * scale * 1000.0).round() / 1000.0);
+    this.iter().enumerate().map(|(i, r)| {
+        let a = avg.get(i);
+        json!({"mmdd":r["mmdd"],"this_year":conv(&r["thiswater"]),
+            "last_year":a.and_then(|x| conv(&x["lastwater"])).or_else(|| conv(&r["lastwater"])),
+            "five_year_avg":a.and_then(|x| conv(&x["avgwater"])).or_else(|| conv(&r["avgwater"])),
+            "is_fake":r["isFake"].as_bool().unwrap_or(false)})
+    }).collect()
+}
+fn parse_early_warning(body: &str) -> Value {
+    let text = strip_tags(body);
+    let mut published = Value::Null; let mut roc = Value::Null;
+    if let Some(i) = text.find("現行水情燈號發布日期") {
+        let tail = &text[i..];
+        let nums: Vec<i64> = tail.split(|c: char| !c.is_ascii_digit())
+            .filter(|x| !x.is_empty()).take(3)
+            .filter_map(|x| x.parse().ok()).collect();
+        if nums.len() == 3 {
+            roc = json!(format!("{}年{}月{}日", nums[0], nums[1], nums[2]));
+            published = json!(format!("{:04}-{:02}-{:02}", nums[0] + 1911, nums[1], nums[2]));
+        }
+    }
+    let find_url = |needle: &str| -> Option<String> {
+        body.match_indices(needle).next().and_then(|(i, _)| {
+            let start = body[..i].rfind("http")?;
+            let end = body[i..].find(['"', '\'', '<', ' ']).map(|j| i + j).unwrap_or(body.len());
+            Some(body[start..end].replace("&amp;", "&"))
+        })
+    };
+    let map = find_url("EarlyWarningMap_");
+    let download = find_url("NewsEarlyWarningImg");
+    json!({"status": if published.is_string() && map.is_some() {"live"} else {"cannot_judge"},
+        "published_roc_date":roc,"published_date":published,
+        "map_image_url":map,"download_url":download,"official_url":WRA_EARLY_WARNING,
+        "regional_status":"cannot_judge",
+        "definitions":[
+            {"level":"green","name_zh":"綠燈（水情提醒）","name_en":"Green (water reminder)","action_zh":"加強水源調度及研擬措施","action_en":"Strengthen water dispatch and prepare measures"},
+            {"level":"yellow","name_zh":"黃燈（減壓供水）","name_en":"Yellow (pressure reduction)","action_zh":"離峰及特定時段降低管壓；停供非急需用水","action_en":"Reduce pressure off-peak/at set times; stop non-essential uses"},
+            {"level":"orange","name_zh":"橙燈（減量供水）","name_en":"Orange (supply reduction)","action_zh":"大用水戶與不急需用水減供","action_en":"Reduce supply to large and non-essential users"},
+            {"level":"red","name_zh":"紅燈（分區/定點供水）","name_en":"Red (rotational/fixed-point supply)","action_zh":"分區輪流或全區定時停止供水，或定點供水","action_en":"Rotational or scheduled shutoff, or fixed-point supply"}],
+        "note_zh":"分區現行燈號僅呈現在官方枯旱預警圖檔，頁面無結構化分區表；本平台顯示官方圖與發布日期，分區結構化狀態標無法判讀，不以 OCR 猜測",
+        "note_en":"Current regional lights are shown only in the official drought-warning map image; the page has no structured regional table. This platform shows the official map/date and marks structured regional status cannot-judge, never OCR-guessed"})
+}
+fn parse_river_basins(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in body.split("<a ").skip(1) {
+        if let Some(t) = attr_value(part, "title") {
+            if !t.is_empty() && !out.contains(&t.to_string()) { out.push(t.to_string()); }
+        }
+    }
+    out
+}
+fn parse_river_stations(body: &str, basin: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for chunk in body.split("river-title").skip(1) {
+        let text = strip_tags(chunk);
+        let river = text.split_whitespace().next().unwrap_or(basin).to_string();
+        let station = text.split("站名：").nth(1)
+            .and_then(|x| x.split_whitespace().next()).unwrap_or("").to_string();
+        if station.is_empty() { continue; }
+        let current = number_after(&text, "目前水位：");
+        let l1 = number_after(&text, "一級警戒：");
+        let l2 = number_after(&text, "二級警戒：");
+        let l3 = number_after(&text, "三級警戒：");
+        let status = match current {
+            None => "cannot_judge",
+            Some(v) if l1.map(|x| v >= x).unwrap_or(false) => "level1",
+            Some(v) if l2.map(|x| v >= x).unwrap_or(false) => "level2",
+            Some(v) if l3.map(|x| v >= x).unwrap_or(false) => "level3",
+            Some(_) if l1.is_some() || l2.is_some() || l3.is_some() => "below_warning",
+            Some(_) => "cannot_judge",
+        };
+        out.push(json!({"basin":basin,"river":river,"station":station,
+            "current_level_m":current,"level1_m":l1,"level2_m":l2,"level3_m":l3,
+            "status":status,"observed_at":null}));
+    }
+    out
+}
+fn parse_latest_links(body: &str) -> Vec<Value> {
+    let known = [
+        ("early_warning","水情燈號","Drought early-warning lights","EarlyWarning.aspx?n=18804&sms=9114"),
+        ("reservoir_storage_map","水庫蓄水情形圖","Reservoir storage map","ReservoirWarningImage.aspx?n=46045"),
+        ("reservoir_table","水庫水情一覽表","Reservoir water table","ReservoirWarningTable.aspx?n=46046"),
+        ("reservoir_info","水庫水情資訊","Reservoir water information","ReservoirWarning.aspx?n=46047"),
+        ("river_info","河川水情資訊","River water information","RiverWarning.aspx?n=46048")];
+    known.iter().filter(|(_, _, _, href)| body.contains(href) || body.contains(&href.replace('&', "&amp;")))
+        .map(|(id, zh, en, href)| json!({"id":id,"name_zh":zh,"name_en":en,
+            "url":format!("https://www.wra.gov.tw/{href}")})).collect()
+}
+#[derive(Deserialize, Default)]
+struct WraQ { reservoir: Option<String>, metric: Option<String>, county: Option<String> }
+async fn api_wra_water(State(app): State<App>, Query(q): Query<WraQ>) -> Response {
+    touch(&app).await;
+    let metric = q.metric.as_deref().unwrap_or("level");
+    if !["level", "storage"].contains(&metric) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"code":"BadRequest","description":"metric must be level or storage"}))).into_response();
+    }
+    let def = HYDROGRAPHS.iter().find(|d| Some(d.0) == q.reservoir.as_deref())
+        .unwrap_or(&HYDROGRAPHS[2]);
+    if metric == "level" && def.3.is_none() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"code":"BadRequest","description":"combined Baoshan hydrograph is storage only"}))).into_response();
+    }
+    let county = RIVER_COUNTIES.iter().find(|c| Some(c.0) == q.county.as_deref()
+        || Some(c.1) == q.county.as_deref() || Some(c.2) == q.county.as_deref())
+        .unwrap_or(&RIVER_COUNTIES[4]); // Taoyuan default
+    let (this_file, avg_file) = if metric == "level" {
+        (def.3.unwrap(), def.4.unwrap())
+    } else { (def.5, def.6) };
+    let this_url = format!("https://www.wra.gov.tw/main_data/{this_file}");
+    let avg_url = format!("https://www.wra.gov.tw/main_data/{avg_file}");
+    let city_url = format!("https://www.wra.gov.tw/common/getRiverCity.ashx?area={}", county.0);
+    let (this_b, avg_b, early_b, latest_b, city_b) = tokio::join!(
+        fetch_cached(&app, &this_url), fetch_cached(&app, &avg_url),
+        fetch_cached(&app, WRA_EARLY_WARNING), fetch_cached(&app, WRA_LATEST_WATER),
+        fetch_cached(&app, &city_url));
+    let hydro_points = match (&this_b, &avg_b) {
+        (Ok((t, _, _)), Ok((a, _, _))) => merge_hydrograph(t, a, metric),
+        _ => Vec::new(),
+    };
+    let latest = hydro_points.iter().rev().find(|p| p["this_year"].is_number()).cloned();
+    let latest_non_fake = hydro_points.iter().rev()
+        .find(|p| p["this_year"].is_number() && p["is_fake"] == false).cloned();
+    let (year, _, _) = taipei_ymd(now_epoch());
+    let hydro = json!({"status": if hydro_points.len() >= 300 {"live"} else {"cannot_judge"},
+        "reservoir":def.0,"name_zh":def.1,"name_en":def.2,"metric":metric,
+        "unit": if metric == "level" {"m"} else {"million m3"},
+        "year":year,"points":hydro_points,"latest":latest,"latest_non_fake":latest_non_fake,
+        "reservoirs":HYDROGRAPHS.iter().map(|d| json!({"id":d.0,"name_zh":d.1,"name_en":d.2,"metrics":if d.3.is_some() {json!(["level","storage"])} else {json!(["storage"])}})).collect::<Vec<_>>(),
+        "official_url":WRA_HYDROGRAPH_PAGE,"data_urls":[this_url,avg_url],
+        "note_zh":"主要水庫當日0時日歷線：今年/去年/五年平均；蓄水量由萬立方公尺換算百萬立方公尺；is_fake 為上游標記，latest_non_fake 另列；僅六座主要水庫/合併，不代表全國水庫",
+        "note_en":"Daily 00:00 hydrographs for major reservoirs: this year / last year / five-year average; storage converted from 10k m3 to million m3; is_fake is the upstream flag and latest_non_fake is reported separately; six major/combined series only, not all reservoirs",
+        "error":this_b.as_ref().err().cloned().or_else(|| avg_b.as_ref().err().cloned())});
+    let early = match &early_b {
+        Ok((b, _, _)) => parse_early_warning(b),
+        Err(e) => json!({"status":"cannot_judge","official_url":WRA_EARLY_WARNING,"error":e}),
+    };
+    let basins = match &city_b { Ok((b, _, _)) => parse_river_basins(b), Err(_) => Vec::new() };
+    let mut basin_rows = Vec::new(); let mut station_total = 0usize;
+    let mut alert_total = 0usize; let mut cannot_total = 0usize;
+    for basin in &basins {
+        let url = format!("https://www.wra.gov.tw/common/getRiverBasin.ashx?area={}",
+            urlencoding(basin));
+        let stations = match fetch_cached(&app, &url).await {
+            Ok((b, _, _)) => parse_river_stations(&b, basin), Err(_) => Vec::new(),
+        };
+        station_total += stations.len();
+        alert_total += stations.iter().filter(|s| s["status"].as_str().unwrap_or("").starts_with("level")).count();
+        cannot_total += stations.iter().filter(|s| s["status"] == "cannot_judge").count();
+        basin_rows.push(json!({"basin":basin,"stations":stations}));
+    }
+    let river = json!({"status": if station_total > 0 {"live"} else {"cannot_judge"},
+        "county_code":county.0,"county":county.1,"county_en":county.2,
+        "counties":RIVER_COUNTIES.iter().map(|c| json!({"code":c.0,"name_zh":c.1,"name_en":c.2})).collect::<Vec<_>>(),
+        "basins":basin_rows,"station_count":station_total,"alert_count":alert_total,
+        "cannot_judge_count":cannot_total,"official_url":WRA_RIVER_WARNING,
+        "note_zh":"依縣市流域官方片段即時解析站名/目前水位/一二三級警戒；片段無量測時間戳，below_warning 僅低於該站最低已設門檻，不代表安全，正式警戒以水利署公告為準",
+        "note_en":"Parsed live from official county/basin fragments: station, current level and level 1/2/3 thresholds; fragments carry no measurement timestamp. below_warning only means below that station's lowest set threshold, never safe; official WRA warnings prevail",
+        "error":city_b.as_ref().err().cloned()});
+    let links = match &latest_b { Ok((b, _, _)) => parse_latest_links(b), Err(_) => Vec::new() };
+    let latest_water = json!({"status": if links.len() == 5 {"live"} else {"cannot_judge"},
+        "official_url":WRA_LATEST_WATER,"links":links,
+        "note_zh":"最新水情為官方索引頁，整合其五個子頁入口；各子頁狀態以官方頁為準",
+        "note_en":"Latest water is the official index page; its five subpage links are integrated here and official pages prevail",
+        "error":latest_b.as_ref().err().cloned()});
+    Json(json!({"generated_at":now_epoch(),"reservoir_hydrograph":hydro,
+        "early_warning":early,"river_warning":river,"latest_water":latest_water,
+        "note":"cannot_judge never means safe/normal/compliant"})).into_response()
+}
+fn urlencoding(s: &str) -> String {
+    s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
+}
+
 fn app_router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
@@ -2726,6 +2979,7 @@ fn app_router(app: App) -> Router {
         .route("/api/timeseries", get(api_timeseries))
         .route("/api/timeseries.csv", get(api_timeseries_csv))
         .route("/api/indicators", get(api_indicators))
+        .route("/api/wra-water", get(api_wra_water))
         .with_state(app)
 }
 
@@ -3079,5 +3333,28 @@ mod tests {
         assert_eq!(parse_iso_epoch("2026-12-27T08:00:00Z"),
                    parse_iso_epoch("2026-12-27T16:00:00+08:00"));
         assert!(parse_iso_epoch("2025").is_none());
+    }
+
+    #[test]
+    fn wra_official_pages_parsers() {
+        let this = r#"[{"mmdd":"1227","thiswater":20440.588,"lastwater":null,"avgwater":0,"isFake":true},{"mmdd":"1228","thiswater":null,"isFake":false}]"#;
+        let avg = r#"[{"lastwater":20000.0,"avgwater":18000.0},{"lastwater":19900.0,"avgwater":17900.0}]"#;
+        let pts = merge_hydrograph(this, avg, "storage");
+        assert_eq!(pts[0]["this_year"], 204.406);
+        assert_eq!(pts[0]["last_year"], 200.0);
+        assert_eq!(pts[0]["five_year_avg"], 180.0);
+        assert_eq!(pts[0]["is_fake"], true);
+        let early = parse_early_warning(r#"<p>現行水情燈號發布日期 115年5月26日</p><img src="https://www-ws.wra.gov.tw/001/Upload/401/relpic/0/EarlyWarningMap_20260526.png?d=1"><a href="https://www-ws.wra.gov.tw/001/Upload/401/relpic/0/NewsEarlyWarningImg20260526.png?t=1">下載</a>"#);
+        assert_eq!(early["published_date"], "2026-05-26");
+        assert_eq!(early["regional_status"], "cannot_judge");
+        assert!(early["map_image_url"].as_str().unwrap().contains("EarlyWarningMap_20260526"));
+        assert_eq!(parse_river_basins(r#"<li><a href="javascript:void(0)" title="淡水河">淡水河</a></li>"#), vec!["淡水河"]);
+        let river = parse_river_stations(r#"<div class="river-title">淡水河</div><div class="station"><span>站名：</span>甲橋</div><span>一級警戒：10.5m</span><span>二級警戒：9.0m</span><div>目前水位：9.5m</div><div class="river-title">淡水河</div><div class="station"><span>站名：</span>乙橋</div><span>一級警戒：10.5m</span><div>目前水位： m</div>"#, "淡水河");
+        assert_eq!(river.len(), 2);
+        assert_eq!(river[0]["status"], "level2");
+        assert_eq!(river[1]["status"], "cannot_judge");
+        let links = parse_latest_links("EarlyWarning.aspx?n=18804&amp;sms=9114 ReservoirWarningImage.aspx?n=46045 ReservoirWarningTable.aspx?n=46046 ReservoirWarning.aspx?n=46047 RiverWarning.aspx?n=46048");
+        assert_eq!(links.len(), 5);
+        assert_eq!(wra_sources().len(), 4);
     }
 }

@@ -8,6 +8,7 @@ HTTP-to-MCP wrapper (example not shipped/tested):
 | `water_sources` | `GET /api/sources` |
 | `water_points` | `GET /api/points?category=all&county=&q=` |
 | `water_stats` | `GET /api/stats` |
+| `water_wra_official` | `GET /api/wra-water?reservoir=&metric=&county=` (hydrograph/lights/river/latest) |
 | `water_indicators` | `GET /api/indicators` (SPI ERA5 + flood warning levels) |
 
 Categories: reservoir, water_rights, river, groundwater, subsurface,

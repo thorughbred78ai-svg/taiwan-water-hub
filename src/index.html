@@ -44,6 +44,11 @@ h3{margin:10px 0 4px} .group{margin-top:12px}
 <div id="indpanel" style="padding:8px 16px;background:#fff7ed;border-top:1px solid #fed7aa">
 <b id="ind-title"></b> <button id="ind-go"></button> <span id="ind-stat"></span>
 <div id="ind-body"></div></div>
+<div id="wrapanel" style="padding:8px 16px;background:#f0fdf4;border-top:1px solid #bbf7d0">
+<b id="wra-title"></b>
+<select id="wra-res"></select><select id="wra-metric"></select><select id="wra-county"></select>
+<button id="wra-go"></button> <span id="wra-stat"></span>
+<div id="wra-chart"></div><div id="wra-body"></div></div>
 <div id="wrap"><div id="map"></div><div id="side">
 <div id="stats"></div><div id="sources"></div><div id="list"></div>
 </div></div>
@@ -70,6 +75,7 @@ zh:{title:"台灣統一水資源 GIS 圖台",allCat:"全部類別",allCounty:"�
  showing:(m,c)=>`地圖標記 ${m}、清單卡片 ${c}（每類均有代表）`,
  matched:(a,b)=>`符合 ${a} / 總計 ${b} 點`,group:(shown,total)=>`顯示 ${shown} / 符合 ${total}`,
  noResults:"無結果",tsTitle:"時間序列",tsLoad:"載入歷線",tsId:"id / 名稱（如 res-10204、all、national、桃園市）",tsCannot:"歷史無法判讀",indTitle:"乾旱/洪水指標儀表板",indLoad:"載入指標",indMean:"水庫平均蓄水率",indLowest:"最低蓄水率水庫",indSpi:"SPI-3（ERA5 再分析，非官方乾旱警戒）",indFlood:"洪水警戒水位判定（非官方警戒發布）",indBands:"蓄水率參考分級（非官方警戒）",indMedian:"中位數",indChange24:"24h 平均變化",indAlerts:"達警戒站",indNoAlerts:"目前無達警戒站（已判定站中）",indMatched:"比對",indJudged:"已判定",indRain:"雨量",indBaselineMean:"基準平均",indLevel:{level1:"一級警戒",level2:"二級警戒",level3:"三級警戒",none:"未達警戒"},
+ wraTitle:"水利署水情（歷線/燈號/河川/最新）",wraLoad:"載入水情",wraLevel:"水位",wraStorage:"蓄水量",wraThis:"今年",wraLast:"去年",wraAvg:"五年平均",wraLatest:"最新",wraEarly:"水情燈號",wraPublished:"發布日期",wraRegional:"分區結構化燈號無法判讀（官方圖為準）",wraRiver:"河川水情",wraStations:"站",wraAlerts:"達警戒",wraBelow:"未達警戒",wraLatestLinks:"最新水情官方入口",wraCurrent:"目前水位",wraFake:"上游 isFake 標記",
  warn:"無法判讀 ≠ 安全/正常/合格：伏流、再生水未找到免金鑰資料，僅提供水利署開放資料入口。放流水為污水放水量感測器最新值（時間不一，放水量≠水質合格）；海淡水為年報設計出水量、海水淡化廠為年報實際造水量，兩者無座標僅清單搜尋、勿混加。下水道為國土署雲端公共污水處理廠（清單/全國接管統計即時，座標/設計 CMD 為快照；縣市普及率無法判讀）。水資源利用：工業用水（2020 區域彙總，縣市拆分無法判讀）、生活用水（2020 縣市彙總，2 個縣市代碼上游重複者無法判讀）、自來水（2025 縣市每人每日用水量，供水普及率無法判讀）、河川流量（現存測站位置，即時流量無法判讀）、自來水廠（台水淨水場清單＋即時水質 48 廠，feed 無時間戳）。彙總標記為約略中心，非取水/工廠位置。非官方工具，正式資訊以水利署、國土管理署、台灣自來水公司等機關公告為準。"},
 en:{title:"Taiwan Water Hub — Unified Water GIS",allCat:"All categories",allCounty:"All counties",
  allDistrict:"All districts",search:"Search",keyword:"Keyword",cannot:"Cannot judge",
@@ -78,10 +84,11 @@ en:{title:"Taiwan Water Hub — Unified Water GIS",allCat:"All categories",allCo
  showing:(m,c)=>`${m} map markers, ${c} list cards (every category represented)`,
  matched:(a,b)=>`${a} matched / ${b} total points`,group:(shown,total)=>`showing ${shown} of ${total} matched`,
  noResults:"No results",tsTitle:"Time series",tsLoad:"Load series",tsId:"id / name (e.g. res-10204, all, national, Taoyuan)",tsCannot:"History cannot be judged",indTitle:"Drought / flood indicators",indLoad:"Load indicators",indMean:"Mean reservoir storage",indLowest:"Lowest-storage reservoirs",indSpi:"SPI-3 (ERA5 reanalysis, not an official drought warning)",indFlood:"Flood warning-level judgement (not an official warning)",indBands:"Storage reference bands (not official warnings)",indMedian:"median",indChange24:"24h mean change",indAlerts:"Stations at warning level",indNoAlerts:"No judged station currently at a warning level",indMatched:"matched",indJudged:"judged",indRain:"rain",indBaselineMean:"baseline mean",indLevel:{level1:"Level 1 warning",level2:"Level 2 warning",level3:"Level 3 warning",none:"Below warning"},
+ wraTitle:"WRA water information (hydrograph / lights / river / latest)",wraLoad:"Load WRA water",wraLevel:"Water level",wraStorage:"Storage",wraThis:"This year",wraLast:"Last year",wraAvg:"Five-year average",wraLatest:"Latest",wraEarly:"Drought early-warning lights",wraPublished:"Published",wraRegional:"Structured regional lights cannot be judged (official map prevails)",wraRiver:"River warning",wraStations:"stations",wraAlerts:"at warning level",wraBelow:"Below warning",wraLatestLinks:"Latest-water official links",wraCurrent:"Current level",wraFake:"upstream isFake flag",
  warn:"Cannot judge ≠ safe/normal/compliant: no keyless data found for subsurface flow or reclaimed water — WRA open-data links only. Effluent shows latest wastewater-discharge sensor values (freshness varies; volume is not quality compliance). Desalination is annual designed capacity and desalination plants are annual actual production; both have no coordinates (list/search only) and must not be summed. Sewer shows NLMA public wastewater plants (live roster/national statistics; coordinates/design CMD snapshot; county coverage cannot be judged). Water use: industrial water (2020 regional aggregates; county breakdown cannot be judged), domestic water (2020 county aggregates; two duplicated upstream county codes cannot be judged), tap water (2025 per-capita daily use by county; supply coverage cannot be judged), river flow (existing station locations; realtime flow cannot be judged), tap-water plants (Taiwan Water Corp plant list plus realtime quality for 48 plants; the feed has no timestamp). Aggregate markers are approximate centres, not withdrawal or factory locations. Proper nouns (plant/station names) stay in Chinese. Unofficial tool; official notices prevail."}};
 let lang=localStorage.getItem("water-hub-lang")||"zh";
 let points=[],sources=[],byCat=[],counties=[],countiesEn=[],matched=0,total=0;
-let markerCount=0,cardCount=0,lastTs=null,lastInd=null;
+let markerCount=0,cardCount=0,lastTs=null,lastInd=null,lastWra=null;
 const $=id=>document.getElementById(id);
 const t=()=>T[lang];
 function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
@@ -201,7 +208,7 @@ async function load(){
 $("go").onclick=load; $("q").onkeydown=e=>{if(e.key==="Enter")load();};
 ["cat","county","district"].forEach(id=>$(id).onchange=load);
 $("csv").onclick=()=>{const p=new URLSearchParams({q:$("q").value,category:$("cat").value,county:$("county").value,district:$("district").value});location.href="/api/export.csv?"+p;};
-$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);relabel();tsRelabel();indRelabel();render();if(lastTs)renderTs(lastTs);if(lastInd)renderInd(lastInd);};
+$("lang").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("water-hub-lang",lang);relabel();tsRelabel();indRelabel();wraRelabel();render();if(lastTs)renderTs(lastTs);if(lastInd)renderInd(lastInd);if(lastWra)renderWra(lastWra);};
 
 const TS_CATS=[["reservoir",["storage_pct","water_level","effective_storage","inflow","outflow"]],
 ["effluent",["discharge"]],["sewer",["treated","receiver","plants","power","bod","cod","ss","tan","ghg"]],
@@ -296,7 +303,51 @@ function renderInd(d){
   });
 }
 $("ind-go").onclick=loadInd;
-relabel(); tsRelabel(); indRelabel();
+
+const WRA_RES=[["xinshan","新山水庫","Xinshan Reservoir"],["feitsui","翡翠水庫","Feitsui Reservoir"],["shihmen","石門水庫","Shihmen Reservoir"],["baoshan","寶山水庫","Baoshan Reservoir"],["baoshan2","寶二水庫","Baoshan Second Reservoir"],["baoshan_combined","寶山+寶二","Baoshan + Baoshan Second"]];
+const WRA_COUNTIES=[["66","臺中市","Taichung"],["63","臺北市","Taipei"],["65","新北市","New Taipei"],["67","臺南市","Tainan"],["68","桃園市","Taoyuan"],["64","高雄市","Kaohsiung"],["09007","連江縣","Lienchiang"],["09020","金門縣","Kinmen"],["10002","宜蘭縣","Yilan"],["10007","彰化縣","Changhua"],["10008","南投縣","Nantou"],["10009","雲林縣","Yunlin"],["10013","屏東縣","Pingtung"],["10014","臺東縣","Taitung"],["10015","花蓮縣","Hualien"],["10016","澎湖縣","Penghu"],["10017","基隆市","Keelung"],["10018","新竹市","Hsinchu City"],["10005","苗栗縣","Miaoli"],["10004","新竹縣","Hsinchu County"],["10020","嘉義市","Chiayi City"],["10010","嘉義縣","Chiayi County"]];
+function wraRelabel(){
+  $("wra-title").textContent=t().wraTitle; $("wra-go").textContent=t().wraLoad;
+  const rv=$("wra-res").value||"shihmen", mv=$("wra-metric").value||"level", cv=$("wra-county").value||"68";
+  $("wra-res").innerHTML=WRA_RES.map(([v,zh,en])=>`<option value="${v}">${esc(lang==="zh"?zh:en)}</option>`).join("");
+  $("wra-res").value=rv;
+  const metrics=rv==="baoshan_combined"?[["storage",t().wraStorage]]:[["level",t().wraLevel],["storage",t().wraStorage]];
+  $("wra-metric").innerHTML=metrics.map(([v,n])=>`<option value="${v}">${esc(n)}</option>`).join("");
+  $("wra-metric").value=metrics.some(m=>m[0]===mv)?mv:metrics[0][0];
+  $("wra-county").innerHTML=WRA_COUNTIES.map(([v,zh,en])=>`<option value="${v}">${esc(lang==="zh"?zh:en)}</option>`).join("");
+  $("wra-county").value=cv;
+}
+$("wra-res").onchange=wraRelabel;
+async function loadWra(){
+  const params=new URLSearchParams({reservoir:$("wra-res").value,metric:$("wra-metric").value,county:$("wra-county").value});
+  $("wra-stat").textContent="Loading…";
+  const r=await fetch("/api/wra-water?"+params); const d=await r.json();
+  lastWra=d; renderWra(d);
+}
+function renderWra(d){
+  const h=d.reservoir_hydrograph||{}, e=d.early_warning||{}, rv=d.river_warning||{}, lw=d.latest_water||{};
+  const pts=(h.points||[]).filter(p=>p.this_year!==null||p.last_year!==null||p.five_year_avg!==null);
+  const vals=pts.flatMap(p=>[p.this_year,p.last_year,p.five_year_avg]).filter(v=>v!==null&&v!==undefined);
+  if(vals.length){
+    const mn=Math.min(...vals),mx=Math.max(...vals),W=900,H=190,pad=38,span=(mx-mn)||1;
+    const line=key=>pts.map((p,i)=>p[key]===null||p[key]===undefined?null:
+      `${(pad+i*(W-2*pad)/Math.max(1,pts.length-1)).toFixed(1)},${(H-pad-(p[key]-mn)/span*(H-2*pad)).toFixed(1)}`).filter(Boolean).join(" ");
+    $("wra-chart").innerHTML=`<svg id="wra-svg" viewBox="0 0 ${W} ${H}" style="width:100%;max-height:230px;background:#fff;border:1px solid #cbd5e1;border-radius:8px" role="img" aria-label="reservoir hydrograph"><polyline points="${line("five_year_avg")}" fill="none" stroke="#94a3b8" stroke-width="2"/><polyline points="${line("last_year")}" fill="none" stroke="#d97706" stroke-width="2"/><polyline points="${line("this_year")}" fill="none" stroke="#0284c7" stroke-width="2.5"/><text x="${pad}" y="16" font-size="12">${mx} ${esc(h.unit||"")}</text><text x="${pad}" y="${H-8}" font-size="12">${mn} · 01-01 → 12-31</text></svg>`;
+  } else $("wra-chart").innerHTML="";
+  const latest=h.latest||{};
+  const defs=(e.definitions||[]).map(x=>`<span class="chip"><b>${esc(lang==="zh"?x.name_zh:x.name_en)}</b> ${esc(lang==="zh"?x.action_zh:x.action_en)}</span>`).join("");
+  const stations=(rv.basins||[]).flatMap(b=>b.stations||[]);
+  const stationHtml=stations.slice(0,80).map(x=>`<span class="chip"><b>${esc(x.station)}</b> ${esc(x.basin)} · ${t().wraCurrent} ${x.current_level_m??t().cannot}m · ${x.status==="below_warning"?t().wraBelow:(x.status==="cannot_judge"?t().cannot:esc(t().indLevel[x.status]||x.status))} (L1 ${x.level1_m??"—"} / L2 ${x.level2_m??"—"} / L3 ${x.level3_m??"—"})</span>`).join("");
+  const links=(lw.links||[]).map(x=>`<a class="chip" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(lang==="zh"?x.name_zh:x.name_en)}</a>`).join("");
+  $("wra-body").innerHTML=
+    `<div><b>${esc(lang==="zh"?h.name_zh:h.name_en)}</b> ${h.metric==="level"?t().wraLevel:t().wraStorage} · <span style="color:#0284c7">— ${t().wraThis}</span> <span style="color:#d97706">— ${t().wraLast}</span> <span style="color:#64748b">— ${t().wraAvg}</span> · ${t().wraLatest} ${esc(latest.mmdd||"")} ${latest.this_year??t().cannot} ${esc(h.unit||"")}${latest.is_fake?` (${t().wraFake})`:""}<br><small>${esc(lang==="zh"?h.note_zh:h.note_en)}</small></div>`+
+    `<div style="margin-top:8px"><b>${t().wraEarly}</b> · ${t().wraPublished} ${esc(e.published_date||t().cannot)} · ${t().wraRegional}<br>${e.map_image_url?`<a href="${esc(e.official_url)}" target="_blank" rel="noopener"><img src="${esc(e.map_image_url)}" alt="${esc(t().wraEarly)}" style="max-width:320px;width:100%;border:1px solid #cbd5e1;border-radius:8px"></a>`:""}<br>${defs}<br><small>${esc(lang==="zh"?(e.note_zh||""):(e.note_en||""))}</small></div>`+
+    `<div style="margin-top:8px"><b>${t().wraRiver}</b> ${esc(lang==="zh"?rv.county:rv.county_en)} · ${rv.station_count??0} ${t().wraStations} · ${t().wraAlerts} ${rv.alert_count??0} · ${t().cannot} ${rv.cannot_judge_count??0}<br>${stationHtml}<br><small>${esc(lang==="zh"?(rv.note_zh||""):(rv.note_en||""))}</small></div>`+
+    `<div style="margin-top:8px"><b>${t().wraLatestLinks}</b><br>${links}</div>`;
+  $("wra-stat").textContent=`${h.status||""} · ${e.status||""} · ${rv.status||""} · ${lw.status||""}`;
+}
+$("wra-go").onclick=loadWra;
+relabel(); tsRelabel(); indRelabel(); wraRelabel();
 load();
 </script>
 </body>

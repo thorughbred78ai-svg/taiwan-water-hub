@@ -19,6 +19,7 @@ cargo run --release        # http://127.0.0.1:8936
   (`all`/empty interleaves every category; response includes
   `by_category` matched statistics and bilingual `*_en` fields)
 - `GET /api/stats`, `GET /api/sewer`, `GET /api/export.csv`
+- `GET /api/wra-water?reservoir=xinshan|feitsui|shihmen|baoshan|baoshan2|baoshan_combined&metric=level|storage&county={code|zh|en}` WRA official pages: reservoir daily hydrograph (this/last year, five-year average; combined is storage only), drought early-warning date + official map (structured regional lights cannot_judge), river warning stations by county/basin (current + level1/2/3 thresholds, no timestamp), latest-water official links
 - `GET /api/timeseries` catalogue; `?category=reservoir&id=all|res-{id}&metric=storage_pct|water_level|effective_storage|inflow|outflow`, effluent/sewer/annual series; river/groundwater history cannot_judge
 - `GET /api/indicators` drought/flood dashboard: storage reference bands
   (unofficial), `drought.spi` SPI-1/3/6 (ERA5 reanalysis via Open-Meteo,
@@ -47,10 +48,12 @@ production are different datasets — do not sum them; tap-plant
 realtime quality has no feed timestamp. SPI is ERA5 reanalysis, not
 CWA official observation or an official drought warning; flood
 "none" only means below the lowest threshold set for that station,
-and unmatched/ambiguous/stale stations cannot be judged. Aggregate markers are
+and unmatched/ambiguous/stale stations cannot be judged. WRA hydrographs cover six major/combined series only; early-warning
+regional lights exist only in the official map image; river-warning
+fragments have no timestamp and below_warning is never safe. Aggregate markers are
 approximate centres, not withdrawal/factory locations.
 
-無法判讀絕不代表安全/正常/合格。伏流/再生水無免金鑰資料；河川流量
+無法判讀絕不代表安全/正常/合格。水利署歷線僅六座主要/合併水庫；水情燈號分區僅官方圖檔；河川水情片段無時間戳，未達警戒不代表安全。伏流/再生水無免金鑰資料；河川流量
 僅測站位置、即時流量無法判讀；工業用水為 2020 區域彙總、縣市拆分
 無法判讀；生活用水為 2020 縣市彙總、2 個重複縣市代碼無法判讀；
 自來水供水普及率無法判讀；海淡設計量與海淡廠實際造水量為不同資料集
