@@ -118,8 +118,9 @@
 // exit, BIND_ADDR/PORT overrides, graceful exit(1) on bind failure.
 
 #[cfg(feature = "mimalloc")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+service_core::define_global_allocator!();
+
+mod scenario;
 
 use axum::{
     extract::{Path, Query, State},
@@ -796,36 +797,7 @@ fn parse_river_flow(body: &str) -> (Vec<Value>, usize) {
 /// Minimal RFC4180 CSV parser (quoted fields may contain commas
 /// and newlines — supp7.csv has multiline service-area fields).
 fn parse_csv(text: &str) -> Vec<Vec<String>> {
-    let mut rows = Vec::new();
-    let mut row: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut in_quotes = false;
-    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
-    while let Some(c) = chars.next() {
-        if in_quotes {
-            if c == '"' {
-                if chars.peek() == Some(&'"') { field.push('"'); chars.next(); }
-                else { in_quotes = false; }
-            } else { field.push(c); }
-        } else {
-            match c {
-                '"' if field.is_empty() => in_quotes = true,
-                ',' => { row.push(std::mem::take(&mut field)); }
-                '\n' => {
-                    row.push(std::mem::take(&mut field));
-                    if row.iter().any(|f| !f.trim().is_empty()) { rows.push(row); }
-                    row = Vec::new();
-                }
-                '\r' => {}
-                _ => field.push(c),
-            }
-        }
-    }
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        if row.iter().any(|f| !f.trim().is_empty()) { rows.push(row); }
-    }
-    rows
+    tw_data_utils::parse_csv(text)
 }
 
 /// Tap-water plants: Taiwan Water Corp plant list (data.gov.tw
@@ -1400,8 +1372,7 @@ async fn api_sewer(State(app): State<App>) -> Json<Value> {
 // ---- v1.4.0 OGC API - Features / WFS / WMS ----
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-        .replace('"', "&quot;").replace('\'', "&apos;")
+    tw_data_utils::xml_escape(s)
 }
 fn category_title(cat: &str) -> (&'static str, &'static str) {
     match cat {
@@ -1425,10 +1396,7 @@ fn category_title(cat: &str) -> (&'static str, &'static str) {
     }
 }
 fn parse_bbox(s: &str) -> Option<(f64, f64, f64, f64)> {
-    let v: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    if v.len() >= 4 && v[0] < v[2] && v[1] < v[3] {
-        Some((v[0], v[1], v[2], v[3]))
-    } else { None }
+    ogc_features::parse_bbox_tuple(s)
 }
 fn in_bbox(p: &Value, bb: Option<(f64, f64, f64, f64)>) -> bool {
     match bb {
@@ -1482,10 +1450,7 @@ async fn ogc_landing(State(app): State<App>) -> Json<Value> {
 }
 async fn ogc_conformance(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
-    Json(json!({"conformsTo":[
-        "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
-        "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/oas30",
-        "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson"]}))
+    Json(json!({"conformsTo":ogc_features::CONFORMANCE}))
 }
 async fn ogc_collections(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
@@ -3019,6 +2984,7 @@ fn app_router(app: App) -> Router {
         .route("/api/indicators", get(api_indicators))
         .route("/api/wra-water", get(api_wra_water))
         .route("/api/live-cameras", get(api_live_cameras))
+        .route("/api/scenario", get(scenario::api_scenario))
         .with_state(app)
 }
 
@@ -3032,33 +2998,10 @@ async fn main() {
     let router = app_router(app);
 
     // systemd socket activation (fd 3) or direct bind 127.0.0.1:8936
-    let listener = if std::env::var("LISTEN_FDS").map(|v| v != "0").unwrap_or(false) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::FromRawFd;
-            let std_listener = unsafe { std::net::TcpListener::from_raw_fd(3) };
-            if let Err(e) = std_listener.set_nonblocking(true) {
-                eprintln!("error: socket-activation listener: {e}"); std::process::exit(1);
-            }
-            match tokio::net::TcpListener::from_std(std_listener) {
-                Ok(v) => v,
-                Err(e) => { eprintln!("error: socket-activation listener: {e}"); std::process::exit(1); }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8936);
-            match tokio::net::TcpListener::bind(std::env::var("BIND_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}"))).await {
-                Ok(v) => v,
-                Err(e) => { eprintln!("error: cannot bind: {e} (address already in use or invalid; set PORT or BIND_ADDR to a free address)"); std::process::exit(1); }
-            }
-        }
-    } else {
-        let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8936);
-        match tokio::net::TcpListener::bind(std::env::var("BIND_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}"))).await {
-            Ok(v) => v,
-            Err(e) => { eprintln!("error: cannot bind: {e} (address already in use or invalid; set PORT or BIND_ADDR to a free address)"); std::process::exit(1); }
-        }
+    let addr = service_core::bind_from_env(8936);
+    let listener = match service_core::runtime::make_listener(&addr).await {
+        Ok(v) => v,
+        Err(e) => { eprintln!("error: cannot bind {addr}: {e} (address already in use or invalid; set PORT or BIND_ADDR to a free address)"); std::process::exit(1); }
     };
     eprintln!("taiwan-water-hub listening on {:?}", listener.local_addr());
 

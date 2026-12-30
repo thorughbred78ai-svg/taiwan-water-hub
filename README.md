@@ -141,3 +141,12 @@ MapLibre GL 地圖（縮放/拖曳/popup）、關鍵字＋縣市＋區＋類別�
 - 參考目錄舊 `data.wra.gov.tw` 連結實測失效（HTTP 000），改用
   data.gov.tw 溯源之現行水利署/台水開放資料；非官方工具，
   正式資訊以各機關公告為準。
+
+## 情境模擬 / Scenario simulation
+
+`GET /api/scenario?initial_storage_pct=50&daily_inflow_pct=0.5&daily_outflow_pct=2&days=30`
+（可選 `rainfall_mm_per_day` + `rainfall_to_storage_pct_per_mm`，雨量係數須由使用者提供）
+
+假設性 what-if 試算：`storage(t+1)=clamp(storage(t)+入流-出流+雨量×係數,0,100)`，參數全由使用者提供，未串接即時蓄水、庫容或官方入流預報，非預測、非官方乾旱/洪水警戒。缺參數或超出範圍回 `cannot_judge` 並列明欄位，不假造預設值、不代表安全。輸出含逐日序列、最終蓄水率、累積溢流/缺口、首次低於 20%/10% 之日。
+
+Hypothetical what-if only: all parameters are caller-supplied, no live storage, capacity or official inflow forecast is ingested; not a forecast and not an official warning. Missing/out-of-range parameters return `cannot_judge` naming the fields — never defaulted, never means safe.

@@ -272,6 +272,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ogc-features"
+version = "0.1.0"
+source = "git+https://github.com/thorughbred78ai-svg/taiwan-shared-crates.git?tag=v0.1.0#ffe15e55c3bd17541bd09430b3b1e8483c60b740"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -380,6 +389,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "service-core"
+version = "0.1.0"
+source = "git+https://github.com/thorughbred78ai-svg/taiwan-shared-crates.git?tag=v0.1.0#ffe15e55c3bd17541bd09430b3b1e8483c60b740"
+dependencies = [
+ "axum",
+ "mimalloc",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -439,10 +459,12 @@ name = "taiwan-water-hub"
 version = "1.9.0"
 dependencies = [
  "axum",
- "mimalloc",
+ "ogc-features",
  "serde",
  "serde_json",
+ "service-core",
  "tokio",
+ "tw-data-utils",
 ]
 
 [[package]]
@@ -516,6 +538,11 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "tw-data-utils"
+version = "0.1.0"
+source = "git+https://github.com/thorughbred78ai-svg/taiwan-shared-crates.git?tag=v0.1.0#ffe15e55c3bd17541bd09430b3b1e8483c60b740"
 
 [[package]]
 name = "unicode-ident"
