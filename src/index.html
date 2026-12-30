@@ -141,6 +141,8 @@ function pDistrict(p){return lang==="en"?(p.district_en||""):p.district;}
 function pDetail(p){return lang==="en"?(p.detail_en||""):p.detail;}
 function pSource(p){return lang==="en"?(p.source_en||""):p.source;}
 function pUnit(p){return lang==="en"?(p.unit_en||""):p.unit;}
+function evLabel(x){const e=x&&x.evidence;if(!e)return"";return lang==="en"?(e.label_en||e.kind||""):(e.label_zh||e.kind||"");}
+function evBadge(x){const l=evLabel(x);return l?` <span class="badge" data-evidence="${esc(x.evidence.kind||"")}">${esc(l)}</span>`:"";}
 const map=new maplibregl.Map({container:"map",style:"https://tiles.openfreemap.org/styles/liberty",center:[120.9,23.7],zoom:7});
 map.addControl(new maplibregl.NavigationControl());
 let markers=[];
@@ -163,7 +165,7 @@ function render(){
     el.style.cssText=`width:12px;height:12px;border-radius:50%;border:2px solid #fff;cursor:pointer;background:${p.status==="ok"?(COLORS[p.category]||"#0284c7"):"#94a3b8"}`;
     el.title=pName(p);
     const mk=new maplibregl.Marker({element:el}).setLngLat([p.lon,p.lat])
-      .setPopup(new maplibregl.Popup().setHTML(`<b>${esc(pName(p))}</b><br>${esc(catName(p.category))} · ${esc(pCounty(p))} ${esc(pDistrict(p))}<br>${p.value??t().cannot} ${esc(pUnit(p))}<br><small>${esc(pDetail(p))}<br>${esc(p.observed_at)} · ${esc(pSource(p))}</small>`))
+      .setPopup(new maplibregl.Popup().setHTML(`<b>${esc(pName(p))}</b>${evBadge(p)}<br>${esc(catName(p.category))} · ${esc(pCounty(p))} ${esc(pDistrict(p))}<br>${p.value??t().cannot} ${esc(pUnit(p))}<br><small>${esc(pDetail(p))}<br>${esc(p.observed_at)} · ${esc(pSource(p))}</small>`))
       .addTo(map);
     markers.push(mk);
   });
@@ -180,7 +182,7 @@ function render(){
     html+=shown.map(p=>{
       const i=points.indexOf(p);
       return `<div class="card" data-i="${i}" data-category="${cat}"><span class="badge ${p.status==="ok"?"ok":"cannot_judge"}">${esc(catName(p.category))}</span>
-     <b>${esc(pName(p))}</b> ${esc(pCounty(p))} ${esc(pDistrict(p))}<br>
+     <b>${esc(pName(p))}</b>${evBadge(p)} ${esc(pCounty(p))} ${esc(pDistrict(p))}<br>
      ${p.value??t().cannot} ${esc(pUnit(p))} <small>${esc(p.observed_at)}</small><br>
      <small>${esc(pDetail(p))}</small></div>`;}).join("");
     html+="</div>";
@@ -205,7 +207,7 @@ function render(){
     $("cat").value=el.dataset.cat;load();
   });
   $("sources").innerHTML="<h3>"+sources.length+t().sources+"</h3>"+sources.map(s=>
-    `<div class="card" data-source="${s.category}"><span class="badge ${s.status}">${esc(t()[s.status]||s.status)}</span> <b>${esc(lang==="zh"?s.name_zh:s.name_en)}</b>
+    `<div class="card" data-source="${s.category}"><span class="badge ${s.status}">${esc(t()[s.status]||s.status)}</span>${evBadge(s)} <b>${esc(lang==="zh"?s.name_zh:s.name_en)}</b>
      (${s.count})<br><small>${esc(lang==="zh"?s.note_zh:s.note_en)}</small><br>
      <a href="${esc(s.official_url)}" target="_blank" rel="noopener">${esc(s.official_url)}</a></div>`).join("");
   $("stat").textContent=t().matched(matched,total)+" · "+t().showing(markerCount,cardCount);
@@ -398,6 +400,63 @@ function renderWra(d){
 $("wra-go").onclick=loadWra;
 relabel(); tsRelabel(); indRelabel(); wraRelabel(); liveRelabel();
 load();
+</script>
+
+<!-- i18n6 + PMTiles card (batch1 2026-12-31): six-language switcher
+     zh-TW/en/ja/ko/fr/de, main copy only, partial labelled honestly. -->
+<section id="pmtiles-card" style="margin:16px;padding:14px;border:1px solid #8884;border-radius:10px">
+<h2 data-zh="PMTiles 匯出" data-en="PMTiles Export">PMTiles 匯出</h2>
+<p data-zh="將 collection 下載為單檔 PMTiles v3（MVT，支援 Range）。無幾何者排除、不臆測；無法判讀回 cannot_judge，絕不回空檔。清單見 /api/pmtiles。"
+   data-en="Download a collection as a single-file PMTiles v3 archive (MVT, Range supported). Features without geometry are excluded and never guessed; no-geometry or over-cap requests return cannot_judge, never an empty archive. See /api/pmtiles for collections.">將 collection 下載為單檔 PMTiles v3（MVT，支援 Range）。無幾何者排除、不臆測；無法判讀回 cannot_judge，絕不回空檔。清單見 /api/pmtiles。</p>
+<p><a href="/api/pmtiles">/api/pmtiles</a> · <a href="/pmtiles/reservoir.pmtiles">/pmtiles/reservoir.pmtiles</a></p>
+</section>
+<div id="i18n6" style="position:fixed;right:10px;bottom:10px;z-index:9999;background:Canvas;color:CanvasText;border:1px solid #8886;border-radius:10px;padding:8px 10px;font-size:14px;box-shadow:0 2px 10px #0003">
+<label>🌐 <select id="i18n6sel" aria-label="Language">
+<option value="zh">繁體中文</option><option value="en">English</option>
+<option value="ja">日本語</option><option value="ko">한국어</option>
+<option value="fr">Français</option><option value="de">Deutsch</option>
+</select></label>
+<div id="i18n6note" style="display:none;max-width:330px;font-size:12px;margin-top:6px"></div>
+</div>
+<script>
+(function(){
+var DICT={"台灣統一水資源 GIS 圖台": {"en": "Taiwan Water Hub — Unified Water GIS", "ja": "台湾統一水資源 GIS マップ", "ko": "대만 통합 수자원 GIS 지도", "fr": "Taiwan Water Hub — SIG unifié de l'eau", "de": "Taiwan Water Hub — Einheitliches Wasser-GIS"}, "全部類別": {"en": "All categories", "ja": "全カテゴリ", "ko": "모든 카테고리", "fr": "Toutes catégories", "de": "Alle Kategorien"}, "全部縣市": {"en": "All counties/cities", "ja": "全県市", "ko": "모든 현·시", "fr": "Tous comtés/villes", "de": "Alle Landkreise/Städte"}, "搜尋": {"en": "Search", "ja": "検索", "ko": "검색", "fr": "Rechercher", "de": "Suchen"}, "關鍵字": {"en": "Keyword", "ja": "キーワード", "ko": "키워드", "fr": "Mot-clé", "de": "Schlüsselwort"}, "無法判讀": {"en": "Cannot judge", "ja": "判定不能", "ko": "판단 불가", "fr": "Indéterminable", "de": "Nicht beurteilbar"}, "類別統計（點選篩選）": {"en": "Category statistics (click to filter)", "ja": "カテゴリ統計（クリックで絞り込み）", "ko": "카테고리 통계(클릭하여 필터)", "fr": "Statistiques par catégorie (cliquer pour filtrer)", "de": "Kategoriestatistik (klicken zum Filtern)"}, "時間序列": {"en": "Time series", "ja": "時系列", "ko": "시계열", "fr": "Séries temporelles", "de": "Zeitreihen"}, "乾旱/洪水指標儀表板": {"en": "Drought/flood indicator dashboard", "ja": "干ばつ／洪水指標ダッシュボード", "ko": "가뭄/홍수 지표 대시보드", "fr": "Tableau de bord sécheresse/inondation", "de": "Dürre-/Hochwasser-Indikatoren"}, "水庫蓄水": {"en": "Reservoir storage", "ja": "貯水池貯水量", "ko": "저수지 저수량", "fr": "Stockage des réservoirs", "de": "Speicherfüllung"}, "地下水": {"en": "Groundwater", "ja": "地下水", "ko": "지하수", "fr": "Eaux souterraines", "de": "Grundwasser"}, "河川水位": {"en": "River water level", "ja": "河川水位", "ko": "하천 수위", "fr": "Niveau des rivières", "de": "Flusswasserstand"}, "即時影像": {"en": "Live cameras", "ja": "ライブ映像", "ko": "실시간 영상", "fr": "Caméras en direct", "de": "Live-Kameras"}, "STAC 目錄": {"en": "STAC Catalog", "ja": "STAC カタログ", "ko": "STAC 카탈로그", "fr": "Catalogue STAC", "de": "STAC-Katalog"}, "GeoParquet 匯出": {"en": "GeoParquet Export", "ja": "GeoParquet エクスポート", "ko": "GeoParquet 내보내기", "fr": "Export GeoParquet", "de": "GeoParquet-Export"}, "3D Tiles 點雲": {"en": "3D Tiles Point Cloud", "ja": "3D Tiles 点群", "ko": "3D Tiles 포인트 클라우드", "fr": "Nuage de points 3D Tiles", "de": "3D-Tiles-Punktwolke"}, "PMTiles Export": {"ja": "PMTiles エクスポート", "ko": "PMTiles 내보내기", "fr": "Export PMTiles", "de": "PMTiles-Export"}, "Download a collection as a single-file PMTiles v3 archive (MVT, Range supported). Features without geometry are excluded and never guessed; no-geometry or over-cap requests return cannot_judge, never an empty archive. See /api/pmtiles for collections.": {"ja": "コレクションを単一ファイルの PMTiles v3 アーカイブ（MVT、Range 対応）としてダウンロード。ジオメトリのない地物は除外され推測されません。判定できない場合は cannot_judge を返し、空のアーカイブは返しません。コレクション一覧は /api/pmtiles を参照。", "ko": "컬렉션을 단일 파일 PMTiles v3 아카이브(MVT, Range 지원)로 다운로드합니다. 지오메트리가 없는 피처는 제외되며 추측하지 않습니다. 판단할 수 없으면 cannot_judge를 반환하고 빈 아카이브는 반환하지 않습니다. 컬렉션 목록은 /api/pmtiles 참조.", "fr": "Téléchargez une collection en archive PMTiles v3 monofichier (MVT, requêtes Range prises en charge). Les entités sans géométrie sont exclues, jamais devinées ; les cas indéterminables renvoient cannot_judge, jamais une archive vide. Voir /api/pmtiles.", "de": "Eine Collection als PMTiles-v3-Einzeldatei herunterladen (MVT, Range-Anfragen unterstützt). Features ohne Geometrie werden ausgeschlossen und nie geraten; nicht beurteilbare Fälle liefern cannot_judge, nie ein leeres Archiv. Siehe /api/pmtiles."}, "Browse datasets via STAC 1.0 catalog / collections / search. Self-tested locally only, not officially certified; unknown values are cannot_judge (never safe).": {"ja": "STAC 1.0 カタログ／collections／search でデータセットを参照。ローカル自己テストのみ、公式認証なし。不明値は cannot_judge（安全ではない）。", "ko": "STAC 1.0 카탈로그/collections/search로 데이터셋 탐색. 로컬 자체 테스트만, 공식 인증 없음. 알 수 없는 값은 cannot_judge(안전 아님).", "fr": "Parcourez les jeux de données via le catalogue STAC 1.0 / collections / search. Tests locaux uniquement, non certifié. Valeurs inconnues : cannot_judge (jamais sûr).", "de": "Datensätze über STAC-1.0-Katalog / Collections / Search durchsuchen. Nur lokal selbstgetestet, nicht zertifiziert. Unbekannte Werte: cannot_judge (nie sicher)."}}, PREFIX=[["Browse datasets via STAC", {"ja": "STAC 1.0 カタログ／collections／search でデータセットを参照。ローカル自己テストのみ、公式認証なし。不明値は cannot_judge（安全ではない）。", "ko": "STAC 1.0 카탈로그/collections/search로 데이터셋 탐색. 로컬 자체 테스트만, 공식 인증 없음. 알 수 없는 값은 cannot_judge(안전 아님).", "fr": "Parcourez les jeux de données via le catalogue STAC 1.0 / collections / search. Tests locaux uniquement, non certifié. Valeurs inconnues : cannot_judge (jamais sûr).", "de": "Datensätze über STAC-1.0-Katalog / Collections / Search durchsuchen. Nur lokal selbstgetestet, nicht zertifiziert. Unbekannte Werte: cannot_judge (nie sicher)."}], ["Export a collection as GeoParquet", {"ja": "コレクションを GeoParquet（WKB ジオメトリ）としてエクスポート。ジオメトリのない地物は除外・計数され、座標は推測されません。", "ko": "컬렉션을 GeoParquet(WKB 지오메트리)로 내보냅니다. 지오메트리가 없는 피처는 제외·계수되며 좌표를 추측하지 않습니다.", "fr": "Exportez une collection en GeoParquet (géométrie WKB). Les entités sans géométrie sont exclues et comptées, coordonnées jamais devinées.", "de": "Eine Collection als GeoParquet (WKB-Geometrie) exportieren. Features ohne Geometrie werden ausgeschlossen und gezählt, Koordinaten nie geraten."}], ["tileset.json plus glTF", {"ja": "tileset.json と glTF 点群（楕円体面上の点）。点群のみ、未認証、欠けた標高は推測しません。", "ko": "tileset.json과 glTF 포인트 클라우드(타원체 표면 점). 포인트 클라우드만, 미인증, 누락된 고도는 추측하지 않습니다.", "fr": "tileset.json et nuage de points glTF (points sur l'ellipsoïde). Nuage de points uniquement, non certifié, altitudes manquantes jamais devinées.", "de": "tileset.json plus glTF-Punktwolke (Punkte auf der Ellipsoidoberfläche). Nur Punktwolke, nicht zertifiziert, fehlende Höhen nie geraten."}]], NOTE={"ja": "部分翻訳：主要文案のみ日本語化。未翻訳部分は繁体字中国語／英語のままです。cannot_judge（判定不能）は安全を意味しません。", "ko": "부분 번역: 주요 문구만 한국어로 번역했습니다. 번역되지 않은 부분은 번체 중국어/영어로 남아 있습니다. cannot_judge(판단 불가)는 안전을 의미하지 않습니다.", "fr": "Traduction partielle : seuls les textes principaux sont en français. Le reste demeure en chinois traditionnel / anglais. cannot_judge (indéterminable) ne signifie pas sûr.", "de": "Teilübersetzung: Nur die Haupttexte sind auf Deutsch. Nicht Übersetztes bleibt in traditionellem Chinesisch / Englisch. cannot_judge (nicht beurteilbar) bedeutet nicht sicher.", "en": "Partial translation: main copy only; untranslated content remains in Traditional Chinese / English. cannot_judge never means safe.", "zh": "部分翻譯：僅主要文案；未譯處維持繁體中文／英文。cannot_judge（無法判讀）不代表安全。"}, KEY="i18n6-taiwan-water-hub";
+var sel=document.getElementById("i18n6sel"), note=document.getElementById("i18n6note");
+function tr(lang,text){
+  var d=DICT[text]; if(d&&d[lang])return d[lang];
+  for(var i=0;i<PREFIX.length;i++){if(text.indexOf(PREFIX[i][0])===0&&PREFIX[i][1][lang])return PREFIX[i][1][lang];}
+  return null;
+}
+function apply(lang){
+  document.documentElement.lang=(lang==="zh"?"zh-TW":lang);
+  document.querySelectorAll("[data-en]").forEach(function(el){
+    if(lang==="zh"){el.textContent=el.getAttribute("data-zh")||el.textContent;return;}
+    var en=el.getAttribute("data-en");
+    el.textContent=(lang==="en")?en:(tr(lang,en)||en);
+  });
+  document.querySelectorAll("h1,h2,h3,button,label,option,a,p,li,span,td,th").forEach(function(el){
+    if(el.children.length||el.closest("#i18n6"))return;
+    if(el.hasAttribute("data-en"))return;
+    var orig=el.dataset.i18nOrig;
+    if(orig===undefined){orig=el.textContent.trim();el.dataset.i18nOrig=orig;}
+    if(!orig)return;
+    if(lang==="zh"){el.textContent=orig;return;}
+    var t=tr(lang,orig); if(t)el.textContent=t;
+  });
+  if(lang==="zh"||lang==="en"){note.style.display="none";}
+  else{note.textContent=NOTE[lang]||"";note.style.display="block";}
+  sel.value=lang;
+  try{localStorage.setItem(KEY,lang);}catch(e){}
+}
+sel.addEventListener("change",function(){apply(sel.value);});
+var init=new URLSearchParams(location.search).get("lang");
+if(!init){try{init=localStorage.getItem(KEY);}catch(e){}}
+if(init&&["ja","ko","fr","de"].indexOf(init)>=0){
+  apply(init);
+  var n=0,iv=setInterval(function(){apply(init);if(++n>=3)clearInterval(iv);},1200);
+}else if(init==="en"||init==="zh"){sel.value=init;}
+window.__i18n6Apply=apply;
+})();
 </script>
 </body>
 </html>

@@ -14,6 +14,7 @@ cargo run --release        # http://127.0.0.1:8936
 
 ## API (see docs/API.md)
 - `GET /api/health`
+- `GET /api/collector` unified collector contract (tw-collector/1): schema + declared source catalog (incl. satellite gap cannot_judge, SPI model) + runtime sources; every point/source carries evidence （實測/衛星/模型/登錄/統計/cannot_judge)/datum/unit_meta/quality — see docs/COLLECTOR.md
 - `GET /api/sources` sixteen categories with live/snapshot/cannot_judge status
 - `GET /api/points?category=all|reservoir|water_rights|river|groundwater|subsurface|effluent|reclaimed|desalination|sewer|industrial_water|domestic_water|tap_water|desalination_plant|river_flow|tap_plant|live_camera&county=&district=&q=&limit=`
   (`all`/empty interleaves every category; response includes

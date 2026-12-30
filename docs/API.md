@@ -6,7 +6,8 @@ Base: `http://127.0.0.1:8936` (no login, localhost only)
 |---|---|---|
 | GET | `/` | Bilingual MapLibre UI / 雙語圖台 |
 | GET | `/api/health` | Health + version |
-| GET | `/api/sources` | Sixteen categories: live/snapshot/cannot_judge + official URL + bilingual notes |
+| GET | `/api/sources` | Sixteen categories: live/snapshot/cannot_judge + official URL + bilingual notes; each source carries tw-collector/1 evidence/datum/unit_meta/quality |
+| GET | `/api/collector` | Unified collector contract (tw-collector/1): schema doc + declared source catalog (16 categories + WRA extras + SPI model + satellite gap cannot_judge) + runtime sources; see COLLECTOR.md |
 | GET | `/api/points?category=&county=&district=&q=&limit=` | Unified points; `category=all` or empty = every category, interleaved so a truncated response still contains every category |
 | GET | `/api/stats` | Counts by category (all sixteen, incl. zero) and county |
 | GET | `/api/sewer` | NLMA sewer national statistics + county coverage cannot-judge |
@@ -33,7 +34,17 @@ coordinates have `geometry: null` and are excluded by `bbox`.
 
 Point: `id, category, name, name_en, county, county_en, district,
 district_en, lat, lon, value, unit, unit_en, status(ok|cannot_judge),
-detail, detail_en, observed_at, source, source_en`.
+detail, detail_en, observed_at, source, source_en` plus unified
+collector fields (tw-collector/1): `schema, source_id,
+evidence{kind: observed|satellite|model|registry|statistics|mixed|cannot_judge,
+label_zh, label_en, underlying_kind?}, datum{horizontal,
+vertical_or_reference}, unit_meta{symbol,name_zh,name_en,si_equivalent,stated},
+quality{status: ok|degraded|cannot_judge, flags,
+comparable_across_stations, freshness}`. Missing value is always
+evidence/quality cannot_judge; satellite has no integrated source
+yet (declared cannot_judge in /api/collector, never fabricated);
+river/groundwater datums and units vary by station and are not
+directly comparable. See [COLLECTOR.md](COLLECTOR.md).
 `name_en` is empty for proper nouns (plant/station names).
 `/api/points` also returns `total, matched, returned, by_category`
 (matched counts per category), `returned_by_category`, `sources`,
@@ -70,3 +81,21 @@ unmatched/ambiguous/implausible/>24h-stale = cannot judge, never safe.
 基準 gamma 擬合；洪水為警戒水位比對判定，未比對/歧義/舊值無法
 判讀。類別共十六類（見上，含即時影像官方入口）；`category=all` 為全部類別交錯回傳；
 無法判讀 ≠ 安全/正常/合格，限制詳見 README 與 `/api/sources` 雙語說明。
+
+## PMTiles + six-language UI (batch1, 2026-12-31)
+
+- `GET /pmtiles/{collection}.pmtiles?max_zoom=10` — single-file PMTiles v3
+  archive (MVT, uncompressed, generated on demand, deduplicated contents).
+  Example: `curl -o out.pmtiles http://127.0.0.1:8936/pmtiles/reservoir.pmtiles`
+- `GET /api/pmtiles` — endpoint documentation and collection list (JSON).
+- Single-range requests are supported (206), so pmtiles.js / MapLibre GL
+  protocol handlers can stream the archive.
+- Limitations (cannot_judge): features without geometry are excluded and
+  never guessed; a collection with no geometry, `max_zoom` outside 0–14, or
+  a tile count over the 8192 cap returns `cannot_judge` JSON — never an
+  empty archive, and never "safe". Geometry is not clipped/simplified
+  beyond the existing MVT encoder. Self-tested locally only, not certified.
+- Homepage language switcher: 繁體中文 / English / 日本語 / 한국어 /
+  Français / Deutsch (`?lang=ja|ko|fr|de`, persisted in localStorage).
+  Partial translation: homepage main copy only; untranslated content stays
+  in Traditional Chinese / English and is labelled as such in the UI.

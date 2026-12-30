@@ -165,3 +165,42 @@ certified; unknowns are `cannot_judge`, never guessed. See
 STAC 1.0 目錄/集合/搜尋、MVT 2.1 向量圖磚、GeoParquet 1.1 匯出與
 3D Tiles 1.1 tileset + GLB 點雲。僅本機自測、未認證；未知值
 `cannot_judge` 不臆測。詳見 [docs/GEO-FORMATS.md](docs/GEO-FORMATS.md)。
+
+---
+
+## Unified collector / 統一收集器 (`tw-collector/1`)
+
+Every point/source carries evidence （實測 observed / 衛星 satellite /
+模型 model / 登錄 registry / 統計 statistics / 無法判讀 cannot_judge),
+datum, unit and quality fields; `GET /api/collector` publishes the
+schema and declared source catalog. Satellite has no integrated
+source yet and is declared `cannot_judge`, never fabricated;
+river/groundwater station datums and units vary and are not
+directly comparable. See [docs/COLLECTOR.md](docs/COLLECTOR.md).
+
+每筆點位/來源都帶證據、基準、單位與品質欄位；`GET /api/collector`
+公布 schema 與宣告來源目錄。衛星目前無來源、明示 `cannot_judge`
+不假造；河川/地下水各站基準與單位不一，不可直接比較。
+
+## Offline behaviour / 離線行為
+
+- 繁體中文：本機服務可離線啟動，但前端 CDN 資源與地圖圖磚需連網，離線時地圖可能空白、部分前端功能不可用；上游即時資料亦需連線至官方來源，斷網或來源失敗時資料無法更新、可能缺漏或過期，不得視為即時狀態或安全結論（無法判讀不等於安全）。本套未提供 service worker 離線快取。
+- English: The local service starts offline, but CDN assets and map tiles need connectivity, so offline the map may be blank and some front-end features unavailable; upstream realtime data also requires reaching the official sources, and when the network or a source fails the data cannot update and may be missing or stale — never treat it as live state or a safety conclusion (cannot-judge is not safe). No service-worker offline cache is provided.
+
+## PMTiles + six-language UI (batch1, 2026-12-31)
+
+- `GET /pmtiles/{collection}.pmtiles?max_zoom=10` — single-file PMTiles v3
+  archive (MVT, uncompressed, generated on demand, deduplicated contents).
+  Example: `curl -o out.pmtiles http://127.0.0.1:8936/pmtiles/reservoir.pmtiles`
+- `GET /api/pmtiles` — endpoint documentation and collection list (JSON).
+- Single-range requests are supported (206), so pmtiles.js / MapLibre GL
+  protocol handlers can stream the archive.
+- Limitations (cannot_judge): features without geometry are excluded and
+  never guessed; a collection with no geometry, `max_zoom` outside 0–14, or
+  a tile count over the 8192 cap returns `cannot_judge` JSON — never an
+  empty archive, and never "safe". Geometry is not clipped/simplified
+  beyond the existing MVT encoder. Self-tested locally only, not certified.
+- Homepage language switcher: 繁體中文 / English / 日本語 / 한국어 /
+  Français / Deutsch (`?lang=ja|ko|fr|de`, persisted in localStorage).
+  Partial translation: homepage main copy only; untranslated content stays
+  in Traditional Chinese / English and is labelled as such in the UI.

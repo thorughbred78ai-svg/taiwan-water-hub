@@ -112,6 +112,12 @@
 //   - Subsurface flow / reclaimed water: no keyless feed found, shown
 //     as "cannot judge" with official entry links — never fabricated,
 //     never marked safe/normal/compliant.
+//   - Unified collector (tw-collector/1, src/collector.rs): every
+//     point/source carries evidence (observed/satellite/model/
+//     registry/statistics/cannot_judge), datum, unit_meta and
+//     quality fields; GET /api/collector publishes the schema +
+//     declared source catalog. Satellite has no integrated source
+//     yet and is declared cannot_judge, never fabricated.
 // Upstream fetch uses the system curl subprocess (WAF blocks some TLS
 // fingerprints); cache 600s with stale fallback. Binds 127.0.0.1:8936
 // by default, systemd socket activation (fd 3), IDLE_TIMEOUT_SECS idle
@@ -122,7 +128,9 @@ service_core::define_global_allocator!();
 
 use taiwan_water_hub::{scenario, telemetry};
 
+mod collector;
 mod geo_formats;
+mod pmtiles;
 
 use axum::{
     extract::{Path, Query, State},
@@ -410,13 +418,15 @@ fn point(id: &str, cat: &str, name: &str, county: &str, district_in: &str,
          lat: Option<f64>, lon: Option<f64>, value: Option<f64>, unit: &str,
          detail: String, observed: &str, source: &str) -> Value {
     let district = district_in.trim();
-    json!({"id":id,"category":cat,"name":name,"county":county,"district":district,
+    let mut p = json!({"id":id,"category":cat,"name":name,"county":county,"district":district,
         "lat":lat,"lon":lon,"value":value,"unit":unit,
         "status": if value.is_some() {"ok"} else {"cannot_judge"},
         "detail":detail,"observed_at":observed,"source":source,
         "name_en":"","county_en":county_en(county),
         "district_en":district_en(county, district),
-        "detail_en":"","source_en":"","unit_en":unit_en(unit)})
+        "detail_en":"","source_en":"","unit_en":unit_en(unit)});
+    collector::annotate_point(&mut p);
+    p
 }
 /// Attach English fields. name_en stays empty for proper nouns
 /// (plant/station names), which the UI then shows as-is in EN mode.
@@ -894,8 +904,10 @@ async fn build_points(app: &App) -> (Vec<Value>, Vec<Value>) {
     let mut sources: Vec<Value> = Vec::new();
     let mut src = |cat: &str, zh: &str, en: &str, status: &str, n: usize,
                    url: &str, note_zh: &str, note_en: &str, err: Option<String>| {
-        sources.push(json!({"category":cat,"name_zh":zh,"name_en":en,"status":status,
-            "count":n,"official_url":url,"note_zh":note_zh,"note_en":note_en,"error":err}));
+        let mut row = json!({"category":cat,"name_zh":zh,"name_en":en,"status":status,
+            "count":n,"official_url":url,"note_zh":note_zh,"note_en":note_en,"error":err});
+        collector::annotate_source(&mut row);
+        sources.push(row);
     };
 
     // 1 reservoir: ArcGIS points + status + ops capacity
@@ -1281,13 +1293,29 @@ async fn touch(app: &App) { *app.last_activity.lock().unwrap() = Instant::now();
 async fn index(State(app): State<App>) -> Html<&'static str> { touch(&app).await; Html(INDEX) }
 async fn health(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
-    Json(json!({"status":"ok","service":"taiwan-water-hub","version":env!("CARGO_PKG_VERSION"),"time":now_epoch()}))
+    Json(json!({"status":"ok","service":"taiwan-water-hub","version":env!("CARGO_PKG_VERSION"),"schema":collector::SCHEMA,"time":now_epoch()}))
 }
 async fn api_sources(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
     let (_pts, mut sources) = build_points_cached(&app).await;
     sources.extend(wra_sources());
-    Json(json!({"sources":sources,"note":"cannot_judge means no keyless data; never means safe/normal/compliant"}))
+    Json(json!({"schema":collector::SCHEMA,"sources":sources,
+        "collector_catalog":"/api/collector",
+        "note":"cannot_judge means no keyless data; never means safe/normal/compliant"}))
+}
+/// Unified collector contract: schema + declared source catalog
+/// (incl. satellite/model gaps) + runtime source status.
+async fn api_collector(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (_pts, mut sources) = build_points_cached(&app).await;
+    sources.extend(wra_sources());
+    Json(json!({
+        "schema_doc": collector::schema_doc(),
+        "catalog": collector::catalog(),
+        "runtime_sources": sources,
+        "note_zh":"目錄為宣告的收集契約（含衛星/模型缺口）；即時狀態以 runtime_sources 為準。衛星目前無來源、標 cannot_judge，不假造。",
+        "note_en":"The catalog is the declared collector contract (incl. satellite/model gaps); runtime_sources is the live status. Satellite has no integrated source yet and is cannot_judge, never fabricated.",
+    }))
 }
 async fn api_points(State(app): State<App>, Query(p): Query<PointsQ>) -> Json<Value> {
     touch(&app).await;
@@ -1303,7 +1331,8 @@ async fn api_points(State(app): State<App>, Query(p): Query<PointsQ>) -> Json<Va
     let returned_by_category = by_category(&rows);
     let counties: Vec<&str> = COUNTIES.iter().map(|c| c.0).collect();
     let counties_en: Vec<&str> = COUNTIES.iter().map(|c| c.1).collect();
-    Json(json!({"total":total,"matched":matched,"returned":rows.len(),
+    Json(json!({"schema":collector::SCHEMA,"collector_catalog":"/api/collector",
+        "total":total,"matched":matched,"returned":rows.len(),
         "by_category":matched_by_category,
         "returned_by_category":returned_by_category,
         "points":rows,"sources":sources,"counties":counties,
@@ -1324,10 +1353,13 @@ async fn api_csv(State(app): State<App>, Query(p): Query<PointsQ>) -> Response {
     touch(&app).await;
     let (pts, _) = build_points_cached(&app).await;
     let rows = filter_points(pts, &p);
-    let mut out = String::from("\u{feff}category,name,name_en,county,county_en,district,district_en,lat,lon,value,unit,unit_en,status,observed_at,source,source_en\n");
+    let mut out = String::from("\u{feff}category,name,name_en,county,county_en,district,district_en,lat,lon,value,unit,unit_en,status,observed_at,source,source_en,schema,source_id,evidence_kind,evidence_label_zh,datum_horizontal,datum_vertical_or_reference,quality_status,quality_flags,comparable_across_stations\n");
     let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
     for x in &rows {
-        out.push_str(&format!("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+        let flags = x["quality"]["flags"].as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(";"))
+            .unwrap_or_default();
+        out.push_str(&format!("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             esc(x["category"].as_str().unwrap_or("")), esc(x["name"].as_str().unwrap_or("")),
             esc(x["name_en"].as_str().unwrap_or("")),
             esc(x["county"].as_str().unwrap_or("")), esc(x["county_en"].as_str().unwrap_or("")),
@@ -1335,7 +1367,14 @@ async fn api_csv(State(app): State<App>, Query(p): Query<PointsQ>) -> Response {
             x["lat"], x["lon"], x["value"], esc(x["unit"].as_str().unwrap_or("")),
             esc(x["unit_en"].as_str().unwrap_or("")),
             esc(x["status"].as_str().unwrap_or("")), esc(x["observed_at"].as_str().unwrap_or("")),
-            esc(x["source"].as_str().unwrap_or("")), esc(x["source_en"].as_str().unwrap_or(""))));
+            esc(x["source"].as_str().unwrap_or("")), esc(x["source_en"].as_str().unwrap_or("")),
+            esc(x["schema"].as_str().unwrap_or("")), esc(x["source_id"].as_str().unwrap_or("")),
+            esc(x["evidence"]["kind"].as_str().unwrap_or("")),
+            esc(x["evidence"]["label_zh"].as_str().unwrap_or("")),
+            esc(x["datum"]["horizontal"].as_str().unwrap_or("")),
+            esc(x["datum"]["vertical_or_reference"].as_str().unwrap_or("")),
+            esc(x["quality"]["status"].as_str().unwrap_or("")), esc(&flags),
+            x["quality"]["comparable_across_stations"]));
     }
     ([(header::CONTENT_TYPE, "text/csv; charset=utf-8")], out).into_response()
 }
@@ -1650,6 +1689,109 @@ async fn tilejson_h(State(app): State<App>, Path(id): Path<String>) -> Response 
     let meta = geo_meta(&id, &pts);
     Json(geo_formats::tilejson(&id, &meta.title, meta.bbox)).into_response()
 }
+
+// ---- PMTiles v3 (batch1 2026-12-31) ----
+// GET /pmtiles/{id}.pmtiles?max_zoom=10  single-file MVT archive,
+// generated on demand; Range supported for pmtiles.js/MapLibre.
+// GET /api/pmtiles  endpoint documentation + collection list.
+// No geometry / too many tiles / bad zoom => cannot_judge JSON,
+// never an empty or guessed archive.
+#[derive(Deserialize, Default)]
+struct PmtilesQ { max_zoom: Option<u32> }
+
+fn pmtiles_cannot_judge(msg: &str) -> Response {
+    (StatusCode::UNPROCESSABLE_ENTITY,
+     Json(json!({"code": "cannot_judge", "judgeable": false, "status": "cannot_judge",
+                 "description": msg})))
+        .into_response()
+}
+
+fn pmtiles_archive(id: &str, features: &[Value], q: &PmtilesQ, headers: &HeaderMap) -> Response {
+    let max_zoom = q.max_zoom.unwrap_or(pmtiles::PMTILES_DEFAULT_MAX_ZOOM);
+    if max_zoom > pmtiles::PMTILES_MAX_ZOOM {
+        return pmtiles_cannot_judge("max_zoom out of range (0-14); cannot_judge");
+    }
+    let Some(bbox) = geo_formats::features_bbox(features) else {
+        return pmtiles_cannot_judge(
+            "collection has no geometry to tile; cannot_judge (not empty/safe)");
+    };
+    let feat_bboxes: Vec<[f64; 4]> = features.iter()
+        .filter_map(|f| f.get("geometry").and_then(geo_formats::geometry_bbox))
+        .collect();
+    let mut candidates = 0usize;
+    for z in 0..=max_zoom {
+        let (x0, y0, x1, y1) = pmtiles::tile_range(bbox, z);
+        candidates += ((x1 - x0 + 1) * (y1 - y0 + 1)) as usize;
+    }
+    if candidates > pmtiles::PMTILES_MAX_TILES {
+        return pmtiles_cannot_judge(
+            "tile count would exceed cap; retry with a lower max_zoom; cannot_judge");
+    }
+    let mut tiles = Vec::new();
+    for z in 0..=max_zoom {
+        let (x0, y0, x1, y1) = pmtiles::tile_range(bbox, z);
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                let Some(tb) = geo_formats::mercator_tile_bbox(z, x, y) else { continue };
+                if !feat_bboxes.iter().any(|fb| geo_formats::bbox_intersects(*fb, tb)) {
+                    continue;
+                }
+                if let Some(bytes) = geo_formats::encode_mvt(id, features, z, x, y) {
+                    tiles.push((z, x, y, bytes));
+                }
+            }
+        }
+    }
+    if tiles.is_empty() {
+        return pmtiles_cannot_judge("no tiles generated; cannot_judge (not empty/safe)");
+    }
+    let metadata = json!({
+        "name": id, "format": "pbf", "type": "overlay",
+        "description": "Generated on demand from live collection features. \
+            Features without geometry are excluded and never guessed; \
+            missing data is cannot_judge, never safe. Not certified.",
+        "vector_layers": [{"id": id, "fields": {}}],
+        "languages": ["zh-TW", "en", "ja", "ko", "fr", "de"],
+        "i18n_note": "Homepage main copy translated into six languages; \
+            untranslated content remains zh-TW/en (partial, labelled in UI).",
+    }).to_string();
+    let archive = pmtiles::build_pmtiles(tiles, &metadata, bbox, 0, max_zoom);
+    pmtiles::pmtiles_response(archive, &format!("{id}.pmtiles"), headers)
+}
+
+fn pmtiles_info_json(service: &str, collections: Vec<String>) -> Value {
+    json!({
+        "service": service,
+        "format": "PMTiles v3 (MVT, uncompressed, generated on demand)",
+        "endpoint": "/pmtiles/{collection}.pmtiles?max_zoom=10",
+        "max_zoom_range": [0, pmtiles::PMTILES_MAX_ZOOM],
+        "range_requests": "supported (single range, 206)",
+        "collections": collections,
+        "languages": ["zh-TW", "en", "ja", "ko", "fr", "de"],
+        "limitations": "Features without geometry are excluded and never guessed; \
+            no-geometry / over-cap requests return cannot_judge, never an empty \
+            archive. Geometry is not clipped/simplified beyond the MVT encoder. \
+            Self-tested locally only, not certified.",
+        "judgeable": true,
+    })
+}
+
+async fn pmtiles_h(State(app): State<App>, Path(id): Path<String>,
+                   Query(q): Query<PmtilesQ>, headers: HeaderMap) -> Response {
+    touch(&app).await;
+    let id = id.strip_suffix(".pmtiles").unwrap_or(&id).to_string();
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    pmtiles_archive(&id, &geo_features(&id, &pts), &q, &headers)
+}
+async fn pmtiles_info_h(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    Json(pmtiles_info_json("taiwan-water-hub",
+        CATEGORIES.iter().map(|c| c.to_string()).collect()))
+}
+
 async fn tile_mvt_h(State(app): State<App>, Path((id, z, x, y)): Path<(String, u32, u32, String)>) -> Response {
     touch(&app).await;
     if !CATEGORIES.contains(&id.as_str()) {
@@ -1927,15 +2069,27 @@ fn ts_response(category: &str, id: &str, name: &str, name_en: &str, metric: &str
                note_zh: &str, note_en: &str) -> Value {
     let stats = ts_stats(&points);
     let status = if stats["with_value"].as_u64().unwrap_or(0) >= 2 { "ok" } else { "cannot_judge" };
+    let mut probe = json!({"category":category,"unit":unit,
+        "value": if status == "ok" { json!(1) } else { Value::Null },
+        "observed_at": points.last().map(|(t, _)| t.clone()).unwrap_or_default()});
+    collector::annotate_point(&mut probe);
     json!({"status":status,"category":category,"id":id,"name":name,"name_en":name_en,
         "metric":metric,"unit":unit,"source":source,
+        "schema":probe["schema"],"source_id":probe["source_id"],
+        "evidence":probe["evidence"],"datum":probe["datum"],
+        "unit_meta":probe["unit_meta"],"quality":probe["quality"],
         "note_zh":note_zh,"note_en":note_en,"stats":stats,
         "points":points.iter().map(|(t, v)| json!({"t":t,"value":v})).collect::<Vec<_>>()})
 }
 fn ts_cannot(category: &str, id: &str, name: &str, name_en: &str, metric: &str,
              note_zh: &str, note_en: &str, latest: Option<Value>) -> Value {
+    let mut probe = json!({"category":category,"unit":"","value":Value::Null,"observed_at":""});
+    collector::annotate_point(&mut probe);
     json!({"status":"cannot_judge","category":category,"id":id,"name":name,"name_en":name_en,
         "metric":metric,"unit":"","source":"","note_zh":note_zh,"note_en":note_en,
+        "schema":probe["schema"],"source_id":probe["source_id"],
+        "evidence":probe["evidence"],"datum":probe["datum"],
+        "unit_meta":probe["unit_meta"],"quality":probe["quality"],
         "stats":ts_stats(&[]),"points":[],"latest":latest})
 }
 fn ts_catalog() -> Value {
@@ -2626,7 +2780,7 @@ async fn build_spi(app: &App) -> Value {
         }
         points.push(p);
     }
-    let result = json!({
+    let mut result = json!({
         "status": if ok_points > 0 { "ok" } else { "cannot_judge" },
         "scale": "SPI-3 (primary); SPI-1/SPI-6 in scales",
         "period": points.iter().find(|p| p["status"] == "ok")
@@ -2638,6 +2792,21 @@ async fn build_spi(app: &App) -> Value {
         "note_zh": "ERA5 再分析資料（Open-Meteo），非中央氣象署官方觀測；代表點網格雨量非縣市平均；本 SPI 非官方乾旱警戒，正式資訊以氣象署/水利署公告為準；抓不到或月份不完整時標無法判讀，不假造",
         "note_en": "ERA5 reanalysis via Open-Meteo, not official CWA observation; representative grid points, not county averages; this SPI is not an official drought warning — official CWA/WRA notices prevail; missing/incomplete months are cannot-judge, never fabricated",
         "points": points, "cache_age_secs": 0});
+    {
+        // SPI is model/reanalysis evidence, never an observation.
+        let mut probe = json!({"category":"spi","unit":"mm",
+            "value": if ok_points > 0 { json!(1) } else { Value::Null },
+            "observed_at": result["period"].as_str().unwrap_or("")});
+        collector::annotate_point(&mut probe);
+        result["schema"] = probe["schema"].clone();
+        result["source_id"] = probe["source_id"].clone();
+        result["evidence"] = probe["evidence"].clone();
+        result["datum"] = probe["datum"].clone();
+        result["unit_meta"] = json!({"symbol":"SPI (dimensionless); rain_mm in mm",
+            "name_zh":"SPI 無因次；rain_mm 毫米","name_en":"SPI dimensionless; rain_mm in mm",
+            "si_equivalent":"1; mm","stated":true});
+        result["quality"] = probe["quality"].clone();
+    }
     if result["status"] == "ok" {
         *app.spi_cache.lock().unwrap() = Some((Instant::now(), result.clone()));
         result
@@ -2928,12 +3097,14 @@ const RIVER_COUNTIES: &[(&str,&str,&str)] = &[
     ("10005","苗栗縣","Miaoli"),("10004","新竹縣","Hsinchu County"),("10020","嘉義市","Chiayi City"),
     ("10010","嘉義縣","Chiayi County")];
 fn wra_sources() -> Vec<Value> {
-    vec![
+    let mut rows = vec![
         json!({"category":"wra_hydrograph","name_zh":"主要水庫水位/蓄水量歷線","name_en":"Major reservoir level/storage hydrographs","status":"live","count":6,"official_url":WRA_HYDROGRAPH_PAGE,"note_zh":"新山/翡翠/石門/寶山/寶二（+寶山寶二合併蓄水量）今年/去年/五年平均日歷線；GET /api/wra-water","note_en":"Xinshan/Feitsui/Shihmen/Baoshan/Baoshan II (+combined storage) daily this-year/last-year/five-year-average hydrographs; GET /api/wra-water","error":null}),
         json!({"category":"wra_early_warning","name_zh":"水情燈號","name_en":"Drought early-warning lights","status":"live","count":1,"official_url":WRA_EARLY_WARNING,"note_zh":"官方發布日期與枯旱預警圖；分區燈號僅在圖檔，結構化分區狀態無法判讀不猜測","note_en":"Official publication date and drought-warning map; regional lights exist only in the image, structured regional status cannot be judged","error":null}),
         json!({"category":"wra_river_warning","name_zh":"河川水情資訊","name_en":"River warning information","status":"live","count":0,"official_url":WRA_RIVER_WARNING,"note_zh":"依縣市/流域即時站名、目前水位與一二三級警戒；官方片段無時間戳","note_en":"Stations by county/basin with current level and level 1/2/3 thresholds; official fragment has no timestamp","error":null}),
         json!({"category":"wra_latest","name_zh":"最新水情","name_en":"Latest water information","status":"live","count":5,"official_url":WRA_LATEST_WATER,"note_zh":"水利署最新水情官方子頁入口（燈號/蓄水情形圖/一覽表/水庫/河川）","note_en":"Official WRA latest-water subpage links (lights/storage map/table/reservoir/river)","error":null}),
-    ]
+    ];
+    for row in &mut rows { collector::annotate_source(row); }
+    rows
 }
 fn strip_tags(s: &str) -> String {
     let mut out = String::new(); let mut tag = false;
@@ -3144,7 +3315,12 @@ fn urlencoding(s: &str) -> String {
 
 // ---- v1.9.0 live cameras: official entry links only ----
 fn live_cameras() -> Value {
+    let mut probe = json!({"category":"live_camera","unit":"","value":Value::Null,"observed_at":""});
+    collector::annotate_point(&mut probe);
     json!({"status":"cannot_judge","category":"live_camera","count":0,
+        "schema":probe["schema"],"source_id":probe["source_id"],
+        "evidence":probe["evidence"],"datum":probe["datum"],
+        "unit_meta":probe["unit_meta"],"quality":probe["quality"],
         "points":[],
         "links":[
             {"id":"tw_live_wra","name_zh":"水利署防災即時影像（河川、水門、滯洪池）",
@@ -3168,6 +3344,7 @@ fn app_router(app: App) -> Router {
         .route("/", get(index))
         .route("/api/health", get(health))
         .route("/api/sources", get(api_sources))
+        .route("/api/collector", get(api_collector))
         .route("/api/points", get(api_points))
         .route("/api/stats", get(api_stats))
         .route("/api/sewer", get(api_sewer))
@@ -3188,6 +3365,8 @@ fn app_router(app: App) -> Router {
         .route("/ogc/collections/{id}/items.parquet", get(geoparquet_h))
         .route("/3dtiles/{id}/tileset.json", get(tileset_h))
         .route("/3dtiles/{id}/points.glb", get(glb_h))
+        .route("/pmtiles/{id}", get(pmtiles_h))
+        .route("/api/pmtiles", get(pmtiles_info_h))
         .route("/wfs", get(wfs))
         .route("/wms", get(wms))
         .route("/api/timeseries", get(api_timeseries))
