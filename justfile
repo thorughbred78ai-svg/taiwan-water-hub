@@ -132,3 +132,23 @@ cache-stats:
     else
         echo "cache-stats: sccache not installed; nothing to show."
     fi
+
+# Build the mdBook documentation site (requires mdbook)
+docs:
+    mdbook build
+
+# Preview the documentation site locally
+docs-serve:
+    mdbook serve --open
+
+# Lightweight benchmark harness (std only; BENCH_ITERS to scale)
+bench:
+    cargo run --release --example bench
+
+# Property/fuzz tests (proptest, stable toolchain)
+fuzz-test:
+    cargo test --test property
+
+# Type-check the optional OpenTelemetry feature
+otel-check:
+    cargo check --features otel

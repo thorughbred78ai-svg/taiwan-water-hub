@@ -120,11 +120,13 @@
 #[cfg(feature = "mimalloc")]
 service_core::define_global_allocator!();
 
-mod scenario;
+use taiwan_water_hub::{scenario, telemetry};
+
+mod geo_formats;
 
 use axum::{
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Json, Response},
     routing::get,
     Router,
@@ -1509,6 +1511,204 @@ async fn ogc_item(State(app): State<App>, Path((id, fid)): Path<(String, String)
             Json(json!({"code":"NotFound","description":"unknown feature"}))).into_response(),
     }
 }
+
+// ---- Geo formats batch 1: STAC / MVT / GeoParquet / 3D Tiles -------
+// src/geo_formats.rs vendored from taiwan-shared-crates geo-formats.
+// Self-tested only, not certified; upstream license/extent unknowns
+// are cannot_judge; cannot-judge categories stay empty, never faked.
+fn geo_meta(cat: &str, pts: &[Value]) -> geo_formats::CollectionMeta {
+    let (zh, en) = category_title(cat);
+    let feats = geo_features(cat, pts);
+    let mut m = geo_formats::CollectionMeta::new(
+        cat,
+        format!("{en} / {zh}"),
+        format!("Taiwan water-resources category {en} ({zh}). Cannot-judge categories are empty; absence never means safe. / 台灣水資源類別 {zh}；無法判讀類別為空集合，無資料不代表安全。"),
+    );
+    m.bbox = geo_formats::features_bbox(&feats);
+    m.item_count = Some(feats.len());
+    m
+}
+fn geo_features(cat: &str, pts: &[Value]) -> Vec<Value> {
+    pts.iter().filter(|p| p["category"] == cat).map(feature_geojson).collect()
+}
+fn geo_bbox_filter(features: Vec<Value>, bbox: &Option<String>) -> Result<Vec<Value>, Response> {
+    let Some(raw) = bbox else { return Ok(features) };
+    let bb = parse_bbox(raw).ok_or_else(|| {
+        (StatusCode::BAD_REQUEST,
+         Json(json!({"code": "InvalidParameterValue", "description": "invalid bbox, expected minLon,minLat,maxLon,maxLat", "judgeable": false})))
+            .into_response()
+    })?;
+    Ok(features.into_iter().filter(|f| {
+        f.get("geometry").and_then(geo_formats::geometry_bbox)
+            .map(|b| geo_formats::bbox_intersects(b, [bb.0, bb.1, bb.2, bb.3]))
+            .unwrap_or(false)
+    }).collect())
+}
+fn geo_not_found(id: &str) -> Response {
+    (StatusCode::NOT_FOUND,
+     Json(json!({"code": "NotFound", "description": "unknown collection", "id": id, "judgeable": false})))
+        .into_response()
+}
+fn geo_binary(content_type: &'static str, bytes: Vec<u8>, extra: Vec<(&'static str, String)>) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+    for (k, v) in extra {
+        if let Ok(v) = v.parse() {
+            headers.insert(header::HeaderName::from_static(k), v);
+        }
+    }
+    (headers, bytes).into_response()
+}
+#[derive(Deserialize, Default)]
+struct StacSearchQ {
+    collections: Option<String>,
+    bbox: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+async fn stac_catalog_h(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (pts, _) = build_points_cached(&app).await;
+    let metas: Vec<_> = CATEGORIES.iter().map(|c| geo_meta(c, &pts)).collect();
+    Json(geo_formats::stac_catalog(
+        "taiwan-water-hub",
+        "Taiwan Water Hub STAC / 台灣水資源圖台 STAC 目錄",
+        "Sixteen water-resources categories as STAC collections. Self-tested only, not certified; unknowns are cannot_judge. / 十六類水資源 STAC 集合；僅自測未認證，未知值 cannot_judge。",
+        &metas,
+    ))
+}
+async fn stac_collections_h(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (pts, _) = build_points_cached(&app).await;
+    let metas: Vec<_> = CATEGORIES.iter().map(|c| geo_meta(c, &pts)).collect();
+    Json(geo_formats::stac_collections(&metas))
+}
+async fn stac_collection_h(State(app): State<App>, Path(id): Path<String>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    Json(geo_formats::stac_collection(&geo_meta(&id, &pts))).into_response()
+}
+async fn stac_items_h(State(app): State<App>, Path(id): Path<String>, Query(q): Query<OgcQ>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    let rows = match geo_bbox_filter(geo_features(&id, &pts), &q.bbox) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let matched = rows.len();
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let offset = q.offset.unwrap_or(0);
+    let items: Vec<Value> = rows.into_iter().skip(offset).take(limit)
+        .map(|f| geo_formats::stac_item(&f, &id)).collect();
+    let next = (offset + items.len() < matched)
+        .then(|| format!("/stac/collections/{id}/items?limit={limit}&offset={}", offset + items.len()));
+    Json(geo_formats::stac_item_collection(
+        items, matched, &format!("/stac/collections/{id}/items?limit={limit}&offset={offset}"), next,
+    )).into_response()
+}
+async fn stac_search_h(State(app): State<App>, Query(q): Query<StacSearchQ>) -> Response {
+    touch(&app).await;
+    let (pts, _) = build_points_cached(&app).await;
+    let wanted: Option<Vec<String>> = q.collections.as_ref()
+        .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect());
+    let mut rows: Vec<Value> = Vec::new();
+    for cat in CATEGORIES {
+        if wanted.as_ref().map(|w| !w.iter().any(|x| x == cat)).unwrap_or(false) {
+            continue;
+        }
+        for f in geo_features(cat, &pts) {
+            rows.push(geo_formats::stac_item(&f, cat));
+        }
+    }
+    let rows = match geo_bbox_filter(rows, &q.bbox) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let matched = rows.len();
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    let offset = q.offset.unwrap_or(0);
+    let items: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    let next = (offset + items.len() < matched)
+        .then(|| format!("/stac/search?limit={limit}&offset={}", offset + items.len()));
+    Json(geo_formats::stac_item_collection(
+        items, matched, &format!("/stac/search?limit={limit}&offset={offset}"), next,
+    )).into_response()
+}
+async fn tilejson_h(State(app): State<App>, Path(id): Path<String>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    let meta = geo_meta(&id, &pts);
+    Json(geo_formats::tilejson(&id, &meta.title, meta.bbox)).into_response()
+}
+async fn tile_mvt_h(State(app): State<App>, Path((id, z, x, y)): Path<(String, u32, u32, String)>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let Some(y) = y.strip_suffix(".mvt").and_then(|s| s.parse::<u32>().ok()) else {
+        return (StatusCode::BAD_REQUEST,
+                Json(json!({"code": "InvalidParameterValue", "description": "tile path must end .mvt with numeric y", "judgeable": false})))
+            .into_response();
+    };
+    let (pts, _) = build_points_cached(&app).await;
+    match geo_formats::encode_mvt(&id, &geo_features(&id, &pts), z, x, y) {
+        Some(bytes) => geo_binary("application/vnd.mapbox-vector-tile", bytes, vec![]),
+        None => (StatusCode::BAD_REQUEST,
+                 Json(json!({"code": "InvalidParameterValue", "description": "z/x/y out of range (z 0-18)", "judgeable": false})))
+            .into_response(),
+    }
+}
+async fn geoparquet_h(State(app): State<App>, Path(id): Path<String>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    let mut feats = geo_features(&id, &pts);
+    let truncated = feats.len() > 50_000;
+    feats.truncate(50_000);
+    let (bytes, written, excluded) = geo_formats::write_geoparquet(&feats);
+    geo_binary("application/vnd.apache.parquet", bytes, vec![
+        ("x-geoparquet-written", written.to_string()),
+        ("x-geoparquet-excluded-no-geometry", excluded.to_string()),
+        ("x-truncated", truncated.to_string()),
+    ])
+}
+async fn tileset_h(State(app): State<App>, Path(id): Path<String>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    let feats = geo_features(&id, &pts);
+    let count = feats.iter().filter(|f| f.pointer("/geometry/type").and_then(Value::as_str) == Some("Point")).count();
+    Json(geo_formats::tileset_json(geo_formats::features_bbox(&feats), "points.glb", count)).into_response()
+}
+async fn glb_h(State(app): State<App>, Path(id): Path<String>) -> Response {
+    touch(&app).await;
+    if !CATEGORIES.contains(&id.as_str()) {
+        return geo_not_found(&id);
+    }
+    let (pts, _) = build_points_cached(&app).await;
+    let mut feats = geo_features(&id, &pts);
+    feats.truncate(50_000);
+    match geo_formats::glb_points(&feats) {
+        Some(bytes) => geo_binary("model/gltf-binary", bytes, vec![]),
+        None => (StatusCode::NOT_FOUND,
+                 Json(json!({"code": "CannotJudge", "description": "no point features; no 3D content fabricated", "judgeable": false})))
+            .into_response(),
+    }
+}
+
 fn kv_lower(q: &HashMap<String, String>) -> HashMap<String, String> {
     q.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect()
 }
@@ -2977,6 +3177,16 @@ fn app_router(app: App) -> Router {
         .route("/ogc/collections/{id}", get(ogc_collection))
         .route("/ogc/collections/{id}/items", get(ogc_items))
         .route("/ogc/collections/{id}/items/{fid}", get(ogc_item))
+        .route("/stac", get(stac_catalog_h))
+        .route("/stac/collections", get(stac_collections_h))
+        .route("/stac/collections/{id}", get(stac_collection_h))
+        .route("/stac/collections/{id}/items", get(stac_items_h))
+        .route("/stac/search", get(stac_search_h))
+        .route("/tilejson/{id}", get(tilejson_h))
+        .route("/tiles/{id}/{z}/{x}/{y}", get(tile_mvt_h))
+        .route("/ogc/collections/{id}/items.parquet", get(geoparquet_h))
+        .route("/3dtiles/{id}/tileset.json", get(tileset_h))
+        .route("/3dtiles/{id}/points.glb", get(glb_h))
         .route("/wfs", get(wfs))
         .route("/wms", get(wms))
         .route("/api/timeseries", get(api_timeseries))
@@ -2990,6 +3200,7 @@ fn app_router(app: App) -> Router {
 
 #[tokio::main]
 async fn main() {
+    telemetry::init("taiwan-water-hub");
     let app = App { cache: Arc::new(Mutex::new(HashMap::new())),
                     built: Arc::new(Mutex::new(None)),
                     spi_cache: Arc::new(Mutex::new(None)),

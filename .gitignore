@@ -3,3 +3,5 @@ data/
 *.env
 telegram/.state.json
 __pycache__/
+docs/book/
+proptest-regressions/

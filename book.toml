@@ -1,0 +1,11 @@
+[book]
+title = "Taiwan Water Hub"
+authors = ["HHHuang"]
+language = "zh-TW"
+src = "docs/src"
+
+[build]
+build-dir = "docs/book"
+
+[output.html]
+git-repository-url = "https://github.com/thorughbred78ai-svg/taiwan-water-hub"

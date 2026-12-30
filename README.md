@@ -1,5 +1,7 @@
 # Taiwan Water Hub
 
+[繁體中文](README.md) | [English](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
+
 [![CI](https://github.com/thorughbred78ai-svg/taiwan-water-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/thorughbred78ai-svg/taiwan-water-hub/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-axum-orange.svg)](https://www.rust-lang.org/)
@@ -150,3 +152,16 @@ MapLibre GL 地圖（縮放/拖曳/popup）、關鍵字＋縣市＋區＋類別�
 假設性 what-if 試算：`storage(t+1)=clamp(storage(t)+入流-出流+雨量×係數,0,100)`，參數全由使用者提供，未串接即時蓄水、庫容或官方入流預報，非預測、非官方乾旱/洪水警戒。缺參數或超出範圍回 `cannot_judge` 並列明欄位，不假造預設值、不代表安全。輸出含逐日序列、最終蓄水率、累積溢流/缺口、首次低於 20%/10% 之日。
 
 Hypothetical what-if only: all parameters are caller-supplied, no live storage, capacity or official inflow forecast is ingested; not a forecast and not an official warning. Missing/out-of-range parameters return `cannot_judge` naming the fields — never defaulted, never means safe.
+
+## Geo formats batch 1 / 地理格式批次 1 (unreleased / 未發布)
+
+STAC 1.0 (`/stac`, `/stac/collections`, `/stac/search`), MVT 2.1 vector
+tiles (`/tiles/{id}/{z}/{x}/{y}.mvt`, `/tilejson/{id}`), GeoParquet 1.1
+export (`/ogc/collections/{id}/items.parquet`), and 3D Tiles 1.1
+(`/3dtiles/{id}/tileset.json` + `points.glb`). Self-tested only, not
+certified; unknowns are `cannot_judge`, never guessed. See
+[docs/GEO-FORMATS.md](docs/GEO-FORMATS.md).
+
+STAC 1.0 目錄/集合/搜尋、MVT 2.1 向量圖磚、GeoParquet 1.1 匯出與
+3D Tiles 1.1 tileset + GLB 點雲。僅本機自測、未認證；未知值
+`cannot_judge` 不臆測。詳見 [docs/GEO-FORMATS.md](docs/GEO-FORMATS.md)。
