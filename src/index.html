@@ -7,19 +7,20 @@
 <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <style>
-body{font-family:system-ui,"Noto Sans TC",sans-serif;margin:0;color:#123}
-header{background:#075985;color:#fff;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+/* Primer tokens + Linear tight type/radius/shadow; shared by the 3 flagships */
+body{font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;margin:0;color:#1f2328;letter-spacing:-.01em}
+header{background:#0d1117;color:#e6edf3;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 header h1{font-size:18px;margin:0} header .sub{font-size:12px;opacity:.9}
-button,select,input{padding:6px 8px;border:1px solid #94a3b8;border-radius:6px}
-#bar{display:flex;gap:8px;flex-wrap:wrap;padding:10px 16px;background:#e0f2fe;align-items:center}
+button,select,input{padding:6px 8px;border:1px solid #d0d7de;border-radius:6px;background:#f6f8fa;color:#1f2328}button:hover{border-color:#0969da;color:#0969da}:focus-visible{outline:2px solid #0969da;outline-offset:2px}
+#bar{display:flex;gap:8px;flex-wrap:wrap;padding:10px 16px;background:#f6f8fa;border-bottom:1px solid #d0d7de;align-items:center}
 #wrap{display:flex;height:calc(100vh - 170px)} #map{flex:2;min-height:380px}
 #side{flex:1;overflow:auto;padding:10px;min-width:300px}
-.card{border:1px solid #cbd5e1;border-radius:8px;padding:8px;margin:6px 0;cursor:pointer}
-.card:hover{background:#f0f9ff}.badge{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;color:#fff}
+.card{border:1px solid #d0d7de;border-radius:12px;padding:8px;margin:6px 0;cursor:pointer;background:#fff;box-shadow:0 1px 2px rgba(31,35,40,.04)}
+.card:hover{border-color:#0969da;background:#eff6ff}.badge{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;color:#fff}
 .live{background:#0284c7}.snapshot{background:#7c3aed}.cannot_judge{background:#64748b}.ok{background:#059669}
-small{color:#475569} .warn{background:#fef9c3;padding:8px 16px;font-size:13px}
-.chip{display:inline-block;border:1px solid #94a3b8;border-radius:99px;padding:2px 9px;margin:2px;cursor:pointer;font-size:12px;background:#fff}
-.chip:hover{background:#e0f2fe}.chip b{color:#075985}
+small{color:#59636e} .warn{background:#fef9c3;padding:8px 16px;font-size:13px}
+.chip{display:inline-block;border:1px solid #d0d7de;border-radius:99px;padding:2px 9px;margin:2px;cursor:pointer;font-size:12px;background:#fff}
+.chip:hover{background:#eff6ff;border-color:#0969da}.chip b{color:#0969da}
 h3{margin:10px 0 4px} .group{margin-top:12px}
 </style>
 </head>
@@ -35,7 +36,7 @@ h3{margin:10px 0 4px} .group{margin-top:12px}
 <button id="go"></button><button id="csv">CSV</button>
 <span id="stat"></span>
 </div>
-<div id="ogcbar" style="padding:6px 16px;background:#f0f9ff;font-size:13px">OGC: <a href="/ogc" target="_blank" rel="noopener">OGC API Features</a> · <a href="/ogc/collections" target="_blank" rel="noopener">Collections</a> · <a href="/wfs?service=WFS&version=2.0.0&request=GetCapabilities" target="_blank" rel="noopener">WFS 2.0</a> · <a href="/wms?service=WMS&version=1.3.0&request=GetCapabilities" target="_blank" rel="noopener">WMS 1.3</a></div><div style="padding:4px 16px;background:#f6f8fa;border-top:1px solid #d0d7de">
+<div id="ogcbar" style="padding:6px 16px;background:#f6f8fa;font-size:13px">OGC: <a href="/ogc" target="_blank" rel="noopener">OGC API Features</a> · <a href="/ogc/collections" target="_blank" rel="noopener">Collections</a> · <a href="/wfs?service=WFS&version=2.0.0&request=GetCapabilities" target="_blank" rel="noopener">WFS 2.0</a> · <a href="/wms?service=WMS&version=1.3.0&request=GetCapabilities" target="_blank" rel="noopener">WMS 1.3</a></div><div style="padding:4px 16px;background:#f6f8fa;border-top:1px solid #d0d7de">
 <style>
 .geo-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:12px 0}
 .geo-card{border:1px solid #d0d7de;border-radius:12px;padding:14px 16px;background:#fff;box-shadow:0 1px 2px rgba(31,35,40,.04);transition:border-color .15s,box-shadow .15s}

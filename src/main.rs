@@ -1442,7 +1442,8 @@ fn ogc_filter(pts: Vec<Value>, cat: &str, q: &OgcQ) -> Vec<Value> {
 async fn ogc_landing(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
     Json(json!({"title":"Taiwan Water Hub OGC API - Features",
-        "description":"Sixteen Taiwan water-resources categories as OGC collections. Cannot-judge categories are empty collections; absence never means safe/normal/compliant.",
+        "description":"Sixteen Taiwan water-resources categories as OGC collections. Cannot-judge categories are empty collections; absence never means safe/normal/compliant. Self-tested locally only, not certified; no OGC conformance is claimed.",
+        "certification":"not_certified","conformance_claimed":false,
         "links":[
             {"href":"/ogc","rel":"self","type":"application/json"},
             {"href":"/ogc/conformance","rel":"conformance","type":"application/json"},
@@ -1452,7 +1453,7 @@ async fn ogc_landing(State(app): State<App>) -> Json<Value> {
 }
 async fn ogc_conformance(State(app): State<App>) -> Json<Value> {
     touch(&app).await;
-    Json(json!({"conformsTo":ogc_features::CONFORMANCE}))
+    Json(json!({"conformsTo":ogc_features::CONFORMANCE,"certification":"not_certified","conformance_claimed":false,"note_en":"conformsTo lists classes implemented and self-tested locally only; the official OGC conformance test suite has not been run and no certification is claimed.","note_zh":"conformsTo 僅列本機實作並自測之類別；未執行官方 OGC 符合性測試，不宣稱認證。"}))
 }
 async fn ogc_collections(State(app): State<App>) -> Json<Value> {
     touch(&app).await;

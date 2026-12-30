@@ -151,6 +151,7 @@ pub fn stac_catalog(
         ],
         "links": links,
         "x-certification": "not_certified",
+        "conformance_claimed": false,
         "x-note_en": NOT_CERTIFIED_EN,
         "x-note_zh": NOT_CERTIFIED_ZH,
     })
@@ -164,6 +165,7 @@ pub fn stac_collections(collections: &[CollectionMeta]) -> Value {
             {"href": "/stac", "rel": "root", "type": "application/json"}
         ],
         "x-certification": "not_certified",
+        "conformance_claimed": false,
     })
 }
 
@@ -199,6 +201,7 @@ pub fn stac_collection(c: &CollectionMeta) -> Value {
              "type": "application/json", "title": "3D Tiles 1.1 tileset (points on ellipsoid surface)"}
         ],
         "x-certification": "not_certified",
+        "conformance_claimed": false,
     });
     if c.license.is_none() {
         col["x-license-status"] = json!("cannot_judge");
@@ -286,6 +289,7 @@ pub fn stac_item_collection(
         "numberReturned": returned,
         "links": links,
         "x-certification": "not_certified",
+        "conformance_claimed": false,
     })
 }
 
@@ -643,6 +647,7 @@ pub fn tilejson(collection_id: &str, title: &str, bbox: Option<[f64; 4]>) -> Val
         "maxzoom": MAX_TILE_ZOOM,
         "vector_layers": [{"id": collection_id, "fields": {}}],
         "x-certification": "not_certified",
+        "conformance_claimed": false,
         "x-note_en": "MVT 2.1, WebMercatorQuad XYZ, no clipping/simplification; buffer 1/16 tile.",
         "x-note_zh": "MVT 2.1、WebMercatorQuad XYZ；未做裁切/簡化，緩衝 1/16 圖磚。",
     });
@@ -1042,6 +1047,7 @@ pub fn tileset_json(bbox: Option<[f64; 4]>, content_uri: &str, point_count: usiz
         "x-note_en": "Points lie on the WGS84 ellipsoid surface (height 0); feature elevation is unknown and not invented. Self-tested only, no 3D Tiles certification claimed.",
         "x-note_zh": "點位於 WGS84 橢球面（高程 0）；圖徵實際高程未知、標示 cannot_judge，不捏造。僅本機自測，不宣稱 3D Tiles 認證。",
         "x-certification": "not_certified",
+        "conformance_claimed": false,
     });
     if bbox.is_none() {
         ts["x-region-status"] = json!("cannot_judge");
