@@ -208,3 +208,7 @@ directly comparable. See [docs/COLLECTOR.md](docs/COLLECTOR.md).
 ## Local AI features / 本機 AI 功能
 
 摘要/分類/問答/異常偵測/報告草稿，本機 Ollama qwen 優先、信心<0.80或複雜才升級雲端（機密永不升級、無雲端金鑰 cannot_judge、高風險人工確認、負載自動調整、啟停閘門）。詳見 [docs/AI.md](docs/AI.md)。Local-first AI tasks via ai-router/ai-guardrails; see docs/AI.md.
+
+## Demo / 示範
+
+- [Demo guide / 示範文件](docs/DEMO.md) — local trial, screenshot, honest hosted-demo status. 本機試用、截圖與託管 demo 誠實狀態。
