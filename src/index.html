@@ -86,6 +86,53 @@ div[style*="background:#f6f8fa"],div[style*="background:#ecfeff"],div[style*="ba
 <header><h1 id="t-title">台灣統一水資源 GIS 圖台</h1><span class="sub">Taiwan Water Hub · HHHuang · MIT · 127.0.0.1:8936</span>
 <button id="lang">EN</button>
 <button id="themeToggle" type="button" aria-label="日間／夜間切換 Theme toggle">夜間 / Dark</button></header>
+<!-- hh-homepage-entry-v1: homepage entry for recently added API features; synthetic example, editable; cannot_judge is never safe. -->
+<section id="hh-homepage-entry" class="card" style="margin:16px;padding:14px;border:1px solid var(--border,#8884);border-radius:12px;background:var(--surface,transparent);color:var(--text,inherit)" aria-label="New feature entry">
+<h2>新增功能入口 / New feature entry</h2>
+<p>範例為合成示範資料，可修改後執行；請勿輸入機密／個資。cannot_judge 不代表安全，結果須專家／人工最終判斷。Examples are synthetic and editable; do not enter confidential or personal data. cannot_judge is never safe; expert/human final judgment required.</p>
+<div style="margin-top:12px"><h3>來源目錄 / Source catalog</h3><p>tw-source-catalog/1：發布者／授權／覆蓋／證據／新鮮度。Publisher/licence/coverage/evidence/freshness.</p>
+<p><a href="/api/source-catalog" target="_blank" rel="noopener">開啟 / Open <code>GET /api/source-catalog</code></a></p></div>
+<div style="margin-top:12px"><h3>全台覆蓋 / Taiwan coverage</h3><p>22 縣市即時點位盤點與 by_category；零點位為 cannot_judge。22-county live-point inventory; zero points is cannot_judge.</p>
+<p><a href="/api/coverage/taiwan" target="_blank" rel="noopener">開啟 / Open <code>GET /api/coverage/taiwan</code></a></p></div>
+<div style="margin-top:12px"><h3>旱災指標 / Drought indices</h3><p>SPI/SPEI/SGI/SSFI 簡化標準化異常，非官方分布擬合、非官方警戒。Simplified SPI/SPEI/SGI/SSFI-style anomaly, not official.</p>
+<label>輸入 JSON / Input JSON<textarea id="hhEntryInput2" rows="6" style="width:100%;box-sizing:border-box">{
+ &quot;kind&quot;: &quot;SPI&quot;,
+ &quot;monthly_values&quot;: [
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  100,
+  10,
+  10,
+  10
+ ],
+ &quot;window_months&quot;: 3
+}</textarea></label>
+<p><button type="button" data-hh-entry="2" data-endpoint="/api/drought/indices">執行 / Run</button> <code>POST /api/drought/indices</code></p>
+<pre id="hhEntryOut2" style="white-space:pre-wrap;overflow:auto;font-size:13px">尚未執行 / Not run yet</pre></div>
+<script>(function(){document.querySelectorAll('[data-hh-entry]').forEach(function(b){b.addEventListener('click',function(){var i=b.getAttribute('data-hh-entry'),out=document.getElementById('hhEntryOut'+i),body;try{body=JSON.parse(document.getElementById('hhEntryInput'+i).value);}catch(e){out.textContent='cannot_judge: JSON 格式錯誤 / invalid JSON';return;}out.textContent='執行中 / Running…';fetch(b.getAttribute('data-endpoint'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.text().then(function(t){out.textContent='HTTP '+r.status+'\n'+t;});}).catch(function(){out.textContent='cannot_judge: 無法連線 / request failed';});});});})();</script>
+</section>
+
 <div class="warn" id="t-warn"></div>
 <div id="bar">
 <input id="q" size="18">
