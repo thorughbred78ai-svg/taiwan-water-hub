@@ -11,6 +11,7 @@ Format: Keep a Changelog; versioning: SemVer.
 - hh-spec-v2 unified-spec migration (docs/CI/checker; no behaviour change).
 
 ## Unreleased
+- docs: dated local benchmark (docs/BENCHMARK.md, 2026-12-31 warm localhost; no behaviour change).
 
 - Six-language UI fix (hh-i18n-v2): unified zh-TW/en/ja/ko/fr/de switcher translating visible UI text; untranslated proper nouns/upstream data may remain original or English, cannot_judge never means safe.
 
