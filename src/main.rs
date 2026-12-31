@@ -131,6 +131,7 @@ use taiwan_water_hub::{scenario, telemetry};
 mod ai_feature;
 mod ai_status;
 mod collector;
+mod drought;
 mod geo_formats;
 mod pmtiles;
 mod source_catalog;
@@ -3396,6 +3397,7 @@ fn app_router(app: App) -> Router {
         .route("/api/timeseries", get(api_timeseries))
         .route("/api/timeseries.csv", get(api_timeseries_csv))
         .route("/api/indicators", get(api_indicators))
+        .route("/api/drought/indices", post(drought::api_drought))
         .route("/api/wra-water", get(api_wra_water))
         .route("/api/live-cameras", get(api_live_cameras))
         .route("/api/scenario", get(scenario::api_scenario))
