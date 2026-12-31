@@ -2,19 +2,44 @@
 
 [繁體中文](README.md) | [English](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
+> これは拡充した要約です。完全な仕様は繁体字中国語／英語 README が正本です。
+
+![Screenshot](docs/screenshot.png)
+
 ## 概要
 
-Taiwan Water Hub: unified Taiwan water-resources GIS with sixteen categories, MapLibre map, OGC/WFS/WMS, time series, drought/flood indicators, STAC and vector-tile/GeoParquet/3D Tiles endpoints.
+台湾の水資源16カテゴリ、時系列、指標、出典カタログ。
 
-## クイックスタート
+Creator: HHHuang · License: MIT · Rust
+
+## 主な機能
+
+- MapLibre map with search, statistics and CSV export
+- OGC Features, WFS, WMS, STAC, PMTiles and GeoParquet
+- Evidence, datum and unit metadata; gaps are cannot_judge
+
+## 静的ホスト型デモ
+
+[静的ホスト型デモ](https://thorughbred78ai-svg.github.io/flagship-demo.html#taiwan-water-hub) — 合成サンプル出力とスクリーンショットを確認できます。バックエンドやライブデータは接続されていません。
+
+## ローカル実行
 
 ```sh
-git clone https://github.com/thorughbred78ai-svg/taiwan-water-hub.git
+git clone https://github.com/thorughbred78ai-svg/taiwan-water-hub
 cd taiwan-water-hub
-cargo test
-cargo run --release            # http://127.0.0.1:8936
+cargo run --release
+# http://127.0.0.1:8936
 ```
 
-## 制限
+## セキュリティと制限
 
-不足・未確認のデータは `cannot_judge` と明示し、安全・正常とは判定しません。公式認証を主張しません。AI/プログラム出力は専門家の最終判断が必要です。作成者 HHHuang、MIT ライセンス。UI は繁体字中国語/英語です。本文書は日本語版です。
+- 既定では 127.0.0.1 にバインドします。外部公開前に認証、TLS、権限確認が必要です。
+- 機密情報や個人情報を入力しないでください。
+- cannot_judge は安全を意味しません。専門家／人間の最終判断が必要です。
+
+## リンク
+
+- [Demo guide](docs/DEMO.md)
+- [API](docs/API.md)
+- [Security](SECURITY.md)
+- [Showcase](https://thorughbred78ai-svg.github.io/)

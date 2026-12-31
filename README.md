@@ -2,6 +2,9 @@
 
 [繁體中文](README.md) | [English](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
+<!-- hh-flagship-demo-v1 -->
+> **Static hosted demo:** [https://thorughbred78ai-svg.github.io/flagship-demo.html#taiwan-water-hub](https://thorughbred78ai-svg.github.io/flagship-demo.html#taiwan-water-hub) — screenshot + synthetic sample output, no backend/live data. **Local trial:** `cargo run --release` → http://127.0.0.1:8936
+
 [![CI](https://github.com/thorughbred78ai-svg/taiwan-water-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/thorughbred78ai-svg/taiwan-water-hub/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-axum-orange.svg)](https://www.rust-lang.org/)

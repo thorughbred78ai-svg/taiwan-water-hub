@@ -4,6 +4,7 @@ All notable changes to taiwan-water-hub are documented here.
 Format: Keep a Changelog; versioning: SemVer.
 
 ## [Unreleased]
+- docs: flagship strengthening — static hosted demo link, expanded ja/ko/fr/de README summaries, demo guide update (no behaviour change).
 
 - Homepage entry card for recently added API features (synthetic editable example, bilingual, cannot_judge labelled).
 - Simplified SPI/SPEI/SGI/SSFI standardized drought indices endpoint.
