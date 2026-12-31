@@ -128,6 +128,8 @@ service_core::define_global_allocator!();
 
 use taiwan_water_hub::{scenario, telemetry};
 
+mod ai_feature;
+mod ai_status;
 mod collector;
 mod geo_formats;
 mod pmtiles;
@@ -136,12 +138,13 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Json, Response},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -306,6 +309,7 @@ struct App {
     /// ERA5 series (5 points) on every indicators request.
     spi_cache: Arc<Mutex<Option<(Instant, Value)>>>,
     last_activity: Arc<Mutex<Instant>>,
+    ai_enabled: Arc<AtomicBool>,
 }
 
 async fn curl_text(url: &str) -> Result<String, String> {
@@ -3339,6 +3343,15 @@ async fn api_live_cameras(State(app): State<App>) -> Json<Value> {
     Json(live_cameras())
 }
 
+async fn ai_status_h(State(app): State<App>) -> Json<Value> { touch(&app).await; Json(ai_feature::status(app.ai_enabled.load(Ordering::Relaxed), "127.0.0.1:11434")) }
+async fn ai_start_h(State(app): State<App>) -> Json<Value> { touch(&app).await; app.ai_enabled.store(true, Ordering::Relaxed); Json(ai_feature::status(true, "127.0.0.1:11434")) }
+async fn ai_stop_h(State(app): State<App>) -> Json<Value> { touch(&app).await; app.ai_enabled.store(false, Ordering::Relaxed); Json(ai_feature::status(false, "127.0.0.1:11434")) }
+async fn ai_task_h(State(app): State<App>, Json(req): Json<Value>) -> Json<Value> {
+    touch(&app).await;
+    let enabled = app.ai_enabled.load(Ordering::Relaxed);
+    Json(tokio::task::spawn_blocking(move || ai_feature::run_task(enabled, &req, "Taiwan water-resources GIS (reservoirs, rivers, sewer, water quality)", "127.0.0.1:11434")).await
+        .unwrap_or_else(|_| json!({"status":"cannot_judge","cannot_judge":true,"reason":"task_panicked"})))
+}
 fn app_router(app: App) -> Router {
     Router::new()
         .route("/", get(index))
@@ -3375,6 +3388,10 @@ fn app_router(app: App) -> Router {
         .route("/api/wra-water", get(api_wra_water))
         .route("/api/live-cameras", get(api_live_cameras))
         .route("/api/scenario", get(scenario::api_scenario))
+        .route("/api/ai/status", get(ai_status_h))
+        .route("/api/ai/start", post(ai_start_h))
+        .route("/api/ai/stop", post(ai_stop_h))
+        .route("/api/ai/task", post(ai_task_h))
         .with_state(app)
 }
 
@@ -3384,7 +3401,8 @@ async fn main() {
     let app = App { cache: Arc::new(Mutex::new(HashMap::new())),
                     built: Arc::new(Mutex::new(None)),
                     spi_cache: Arc::new(Mutex::new(None)),
-                    last_activity: Arc::new(Mutex::new(Instant::now())) };
+                    last_activity: Arc::new(Mutex::new(Instant::now())),
+                    ai_enabled: Arc::new(AtomicBool::new(std::env::var("AI_ENABLED").map(|v| v.trim()!="0").unwrap_or(true))) };
     let last = app.last_activity.clone();
     let router = app_router(app);
 

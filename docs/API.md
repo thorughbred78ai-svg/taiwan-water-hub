@@ -99,3 +99,8 @@ unmatched/ambiguous/implausible/>24h-stale = cannot judge, never safe.
   Français / Deutsch (`?lang=ja|ko|fr|de`, persisted in localStorage).
   Partial translation: homepage main copy only; untranslated content stays
   in Traditional Chinese / English and is labelled as such in the UI.
+
+## Local AI features / 本機 AI 功能（批次 2）
+
+- `GET /api/ai/status` · `POST /api/ai/start|stop|task` — summary/classify/qa/anomaly/report_draft, local Ollama qwen first (confidence ≥0.80), cloud escalation only on low confidence/complex and never for confidential/personal data; no cloud key = `cannot_judge`; high risk requires human confirmation; load-adaptive model/concurrency/timeout; start/stop toggles this service's gate only. See `docs/AI.md`.
+- MCP: tools `ai_status`/`ai_task`/`ai_start`/`ai_stop`（gov-data-mcp）。

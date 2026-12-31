@@ -23,10 +23,43 @@ small{color:#59636e} .warn{background:#fef9c3;padding:8px 16px;font-size:13px}
 .chip:hover{background:#eff6ff;border-color:#0969da}.chip b{color:#0969da}
 h3{margin:10px 0 4px} .group{margin-top:12px}
 </style>
+<script>/* hh-theme-v1 pre-paint: stored choice wins, else system preference */
+(function(){try{var t=localStorage.getItem("hhhuang-theme");
+if(t!=="light"&&t!=="dark"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}
+document.documentElement.dataset.theme=t;}catch(e){
+document.documentElement.dataset.theme=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}})();
+</script>
+<style>/* hh-theme-v1: Primer (GitHub) colour tokens + Linear type/radius/shadow.
+   Shared by geosecure / water-hub / gis-ai / Pages index / service template.
+   Canonical copy + rollout for the other 56: taiwan-shared-crates/docs/UI-THEME.md */
+:root{color-scheme:light;--bg:#f6f8fa;--canvas:#fff;--surface:#fff;--surface2:#eef1f4;--subtle:#f6f8fa;--text:#1f2328;--fg:#1f2328;--muted:#59636e;--border:#d0d7de;--accent:#0969da;--accent-bg:#ddf4ff;--ok:#1a7f37;--warn:#9a6700;--warn-bg:#fff8c5;--radius:12px;--shadow:0 1px 2px rgba(31,35,40,.06),0 8px 24px rgba(31,35,40,.06)}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0d1117;--canvas:#0d1117;--surface:#161b22;--surface2:#1a2029;--subtle:#161b22;--text:#e6edf3;--fg:#e6edf3;--muted:#9198a1;--border:#30363d;--accent:#4493f8;--accent-bg:#0c2d6b;--ok:#3fb950;--warn:#d29922;--warn-bg:#2a2110;--shadow:none}
+body{background:var(--bg)!important;color:var(--text)!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","PingFang TC",system-ui,sans-serif;letter-spacing:-.011em;transition:background-color .15s ease,color .15s ease}
+header,.topbar{background:var(--surface)!important;color:var(--text)!important;border-bottom:1px solid var(--border)}
+h1,h2,h3{letter-spacing:-.02em}
+.card,.geo-card,section.panel,.stat,.searchbox{background:var(--surface)!important;color:var(--text)!important;border-color:var(--border)!important;border-radius:var(--radius);box-shadow:var(--shadow)}
+button,select,input,textarea{background:var(--subtle)!important;color:var(--text)!important;border:1px solid var(--border)!important;border-radius:8px}
+button:hover,select:hover{border-color:var(--accent)!important;color:var(--accent)!important}
+button#ask,button#report,.btn.primary{background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important}
+#themeToggle{font-weight:600;cursor:pointer;padding:6px 12px;white-space:nowrap}
+.searchbox input{background:transparent!important;border:0!important}
+a{color:var(--accent)}
+code,pre{background:var(--subtle)!important;color:var(--text)!important;border-color:var(--border)!important;border-radius:6px}
+small,.small,.sub,.desc,.repo{color:var(--muted)!important}
+#bar,#ogcbar{background:var(--subtle)!important;color:var(--text)!important;border-color:var(--border)!important}
+.warn{background:var(--warn-bg)!important;color:var(--text)!important}
+.chip,.tag,.geo-links a{background:var(--surface)!important;color:var(--text)!important;border-color:var(--border)!important}
+.chip[aria-pressed="true"]{background:var(--text)!important;color:var(--bg)!important}
+.geo-badge,.mod,.badge:not(.live):not(.snapshot):not(.cannot_judge):not(.ok){background:var(--accent-bg)!important;color:var(--accent)!important}
+div[style*="background:#f6f8fa"],div[style*="background:#ecfeff"],div[style*="background:#fff7ed"],div[style*="background:#f0fdf4"],div[style*="background:#fdf2f8"]{background:var(--surface)!important;color:var(--text)!important;border-color:var(--border)!important}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){body{transition:none}}
+</style>
 </head>
 <body>
 <header><h1 id="t-title">台灣統一水資源 GIS 圖台</h1><span class="sub">Taiwan Water Hub · HHHuang · MIT · 127.0.0.1:8936</span>
-<button id="lang">EN</button></header>
+<button id="lang">EN</button>
+<button id="themeToggle" type="button" aria-label="日間／夜間切換 Theme toggle">夜間 / Dark</button></header>
 <div class="warn" id="t-warn"></div>
 <div id="bar">
 <input id="q" size="18">
@@ -402,6 +435,74 @@ relabel(); tsRelabel(); indRelabel(); wraRelabel(); liveRelabel();
 load();
 </script>
 
+<!-- AI feature card (batch2): local-first summary/classify/qa/anomaly/report -->
+<section id="ai-feature-card" class="card" style="margin:16px;padding:14px;border:1px solid #8884;border-radius:10px" aria-label="Local AI features">
+<h2>本機 AI 功能 / Local AI Features</h2>
+<p>摘要／分類／問答／異常偵測／報告草稿：本機 Ollama qwen 優先，信心 &lt;0.80 或複雜才升級雲端；機密／個資永不升級，無雲端金鑰回 cannot_judge 不假造；高風險須人工確認；負載自動調整模型／並行／timeout，過高延後且不升級雲端。啟停僅切換本服務 AI 閘門，不啟停共用 Ollama。cannot_judge 不代表安全，AI 輸出需專家最終判斷。<br>
+Summary / classify / QA / anomaly / report draft: local Ollama qwen first; cloud only when confidence &lt;0.80 or complex; confidential data never escalates; no cloud key = cannot_judge; high risk needs human confirmation; load-adaptive model/concurrency/timeout.</p>
+<p><button id="aiFStart" type="button">▶ 啟動 AI / Start</button>
+<button id="aiFStop" type="button">■ 停止 AI / Stop</button>
+<button id="aiFRefresh" type="button">↻ 狀態 / Status</button></p>
+<p><label>任務 Task <select id="aiTask">
+<option value="summary">摘要 summary</option><option value="classify">分類 classify</option>
+<option value="qa">問答 qa</option><option value="anomaly">異常偵測 anomaly</option>
+<option value="report_draft">報告草稿 report_draft</option></select></label>
+<label>敏感度 Sensitivity <select id="aiSens">
+<option value="public">public</option><option value="internal" selected>internal</option>
+<option value="confidential">confidential（永不升級）</option>
+<option value="personal_data">personal_data（永不升級）</option></select></label>
+<label>風險 Risk <select id="aiRisk">
+<option value="low" selected>low</option><option value="medium">medium</option>
+<option value="high">high（人工確認）</option><option value="critical">critical（人工確認）</option></select></label>
+<label><input id="aiComplex" type="checkbox"> 複雜 complex</label>
+<label><input id="aiHuman" type="checkbox"> 已人工確認 human confirmed</label></p>
+<p><input id="aiQuestion" type="text" size="60" placeholder="問答問題（qa 才需）/ Question (qa only)"></p>
+<p><textarea id="aiText" rows="5" cols="80" maxlength="8000" placeholder="輸入文字（≤8000字，勿貼金鑰/個資）/ Input text (no keys/personal data)"></textarea></p>
+<p><button id="aiRun" type="button">執行 / Run</button></p>
+<pre id="aiOut" style="white-space:pre-wrap;font-size:13px">…</pre>
+<p><code>GET /api/ai/status</code> <code>POST /api/ai/start|stop|task</code></p>
+</section>
+<script>
+(function(){
+var out=document.getElementById('aiOut');
+function showStatus(j){var p=j.auto_params||{},l=j.load||{};
+ out.textContent='AI: '+(j.ai_enabled?'啟動 enabled':'停止 stopped')+' · '+j.effective_state+
+ '\nOllama: '+(j.ollama_reachable?'可連線 reachable':'cannot_judge')+
+ ' · 負載 load tier: '+j.load_tier+(l.status==='measured'?(' (load1='+l.load1+'/'+l.cpus+' CPU) '):' ')+
+ '\n自動 auto: model='+p.model+', concurrency='+p.max_concurrency+', timeout='+p.timeout_secs+'s'+
+ ', cloud='+(p.cloud_escalation_allowed?'允許 allowed (信心<'+p.confidence_threshold+')':'關閉 off')+
+ ', cloud_configured='+j.cloud_configured+'\n'+(j.quota_note_zh||'');}
+function load(){fetch('/api/ai/status').then(function(r){return r.json();}).then(showStatus)
+ .catch(function(){out.textContent='cannot_judge';});}
+function act(path){fetch(path,{method:'POST'}).then(function(r){return r.json();}).then(showStatus)
+ .catch(function(){out.textContent='cannot_judge';});}
+document.getElementById('aiFStart').addEventListener('click',function(){act('/api/ai/start');});
+document.getElementById('aiFStop').addEventListener('click',function(){act('/api/ai/stop');});
+document.getElementById('aiFRefresh').addEventListener('click',load);
+document.getElementById('aiRun').addEventListener('click',function(){
+ var body={task:document.getElementById('aiTask').value,
+  text:document.getElementById('aiText').value,
+  question:document.getElementById('aiQuestion').value,
+  sensitivity:document.getElementById('aiSens').value,
+  risk:document.getElementById('aiRisk').value,
+  complex:document.getElementById('aiComplex').checked,
+  human_confirmed:document.getElementById('aiHuman').checked};
+ out.textContent='執行中 running…（本機推論可能需數十秒）';
+ fetch('/api/ai/task',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ .then(function(r){return r.json();}).then(function(j){
+  out.textContent='狀態 status: '+j.status+' · accepted='+j.accepted+
+   ' · confidence='+(j.confidence!=null?j.confidence:(j.local_confidence!=null?j.local_confidence:'-'))+
+   ' · source='+(j.source||'-')+' · cloud='+j.escalated_to_cloud+
+   ' · human_confirmation_required='+j.human_confirmation_required+
+   (j.category?'\n分類 category: '+j.category:'')+
+   '\n'+(j.result_zh||'')+'\n'+(j.result_en||'')+
+   (j.local_draft_zh?'\n[未採納本機草稿 local draft] '+j.local_draft_zh:'')+
+   '\n'+(j.note_zh||'');})
+ .catch(function(){out.textContent='cannot_judge';});});
+load();
+})();
+</script>
+
 <!-- i18n6 + PMTiles card (batch1 2026-12-31): six-language switcher
      zh-TW/en/ja/ko/fr/de, main copy only, partial labelled honestly. -->
 <section id="pmtiles-card" style="margin:16px;padding:14px;border:1px solid #8884;border-radius:10px">
@@ -457,6 +558,19 @@ if(init&&["ja","ko","fr","de"].indexOf(init)>=0){
 }else if(init==="en"||init==="zh"){sel.value=init;}
 window.__i18n6Apply=apply;
 })();
+</script>
+<script>/* hh-theme-v1 toggle: 日間/夜間, persisted in localStorage, follows system until user chooses */
+(function(){var KEY="hhhuang-theme",btn=document.getElementById("themeToggle");if(!btn)return;
+function render(){var dark=document.documentElement.dataset.theme==="dark";
+btn.textContent=dark?"\u2600 \u65e5\u9593 / Light":"\u263e \u591c\u9593 / Dark";
+btn.setAttribute("aria-pressed",dark?"true":"false");
+btn.title=dark?"\u5207\u63db\u70ba\u65e5\u9593\u6a21\u5f0f / Switch to light mode":"\u5207\u63db\u70ba\u591c\u9593\u6a21\u5f0f / Switch to dark mode";}
+btn.addEventListener("click",function(){var next=document.documentElement.dataset.theme==="dark"?"light":"dark";
+document.documentElement.dataset.theme=next;try{localStorage.setItem(KEY,next);}catch(e){}render();});
+try{window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change",function(ev){
+var stored=null;try{stored=localStorage.getItem(KEY);}catch(e){}
+if(stored!=="light"&&stored!=="dark"){document.documentElement.dataset.theme=ev.matches?"dark":"light";render();}});}catch(e){}
+render();})();
 </script>
 </body>
 </html>
