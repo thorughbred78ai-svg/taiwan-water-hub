@@ -8,3 +8,4 @@ Format: Keep a Changelog; versioning: SemVer.
 
 ## Unreleased
 - hh-spec-v3: verification gate script, AI default qwen3.5:0.8b think:false, low-cost analysis/visual rules.
+- hh-spec-v4: /api/source-catalog (tw-source-catalog/1) + /api/coverage/taiwan (22-county real point counts, zero=cannot_judge).

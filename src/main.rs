@@ -133,6 +133,7 @@ mod ai_status;
 mod collector;
 mod geo_formats;
 mod pmtiles;
+mod source_catalog;
 
 use axum::{
     extract::{Path, Query, State},
@@ -1320,6 +1321,14 @@ async fn api_collector(State(app): State<App>) -> Json<Value> {
         "note_zh":"目錄為宣告的收集契約（含衛星/模型缺口）；即時狀態以 runtime_sources 為準。衛星目前無來源、標 cannot_judge，不假造。",
         "note_en":"The catalog is the declared collector contract (incl. satellite/model gaps); runtime_sources is the live status. Satellite has no integrated source yet and is cannot_judge, never fabricated.",
     }))
+}
+
+async fn api_source_catalog() -> Json<Value> { Json(source_catalog::catalog_doc()) }
+async fn api_coverage_taiwan(State(app): State<App>) -> Json<Value> {
+    touch(&app).await;
+    let (pts, _sources) = build_points_cached(&app).await;
+    let counties: Vec<(&str,&str)> = COUNTIES.iter().map(|c| (c.0, c.1)).collect();
+    Json(source_catalog::coverage(&counties, &pts))
 }
 async fn api_points(State(app): State<App>, Query(p): Query<PointsQ>) -> Json<Value> {
     touch(&app).await;
@@ -3358,6 +3367,8 @@ fn app_router(app: App) -> Router {
         .route("/api/health", get(health))
         .route("/api/sources", get(api_sources))
         .route("/api/collector", get(api_collector))
+        .route("/api/source-catalog", get(api_source_catalog))
+        .route("/api/coverage/taiwan", get(api_coverage_taiwan))
         .route("/api/points", get(api_points))
         .route("/api/stats", get(api_stats))
         .route("/api/sewer", get(api_sewer))
