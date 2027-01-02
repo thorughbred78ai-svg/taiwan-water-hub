@@ -1,5 +1,7 @@
 # Taiwan Water Hub
 
+Part of the Taiwan disaster-resilience & civic-tech open-data suite (water and drought data). See [Taiwan Disaster Resilience & Civic Tech Open Data](https://thorughbred78ai-svg.github.io/resilience.html). `cannot_judge` never means safe.
+
 ## Docker (one command)
 
 ```bash
