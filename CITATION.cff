@@ -4,6 +4,7 @@ title: "Taiwan Water Hub"
 authors:
   - name: "HHHuang"
 license: MIT
+doi: "10.5281/zenodo.25892126"
 repository-code: "https://github.com/thorughbred78ai-svg/taiwan-water-hub"
 abstract: "Unified Taiwan water-resources GIS in one Rust service: reservoirs, water rights, river and groundwater stations, wastewater sensors, sewer plants, drought indices and OGC/WFS/WMS/STAC-style interfaces."
 keywords:

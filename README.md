@@ -24,6 +24,7 @@ internet without a reverse proxy / access control. Docker 一鍵啟動如上；
 [![CI](https://github.com/thorughbred78ai-svg/taiwan-water-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/thorughbred78ai-svg/taiwan-water-hub/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-axum-orange.svg)](https://www.rust-lang.org/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25892126.svg)](https://doi.org/10.5281/zenodo.25892126)
 
 Unified water-resources GIS for Taiwan in one Rust service: sixteen
 categories on a MapLibre GL map with keyword / county / district /
