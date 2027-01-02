@@ -1,0 +1,50 @@
+# Taiwan Water Hub — llms-full.txt
+
+Unified Taiwan water-resources GIS in one Rust service: reservoirs, water rights, river and groundwater stations, wastewater sensors, sewer plants, drought indices and OGC/WFS/WMS/STAC-style interfaces.
+
+Source note: compiled from README.md and docs/ in this repository; follow links for full text. Creator: HHHuang. License: MIT.
+
+## Install / run
+
+    git clone https://github.com/thorughbred78ai-svg/taiwan-water-hub && cd taiwan-water-hub
+    cargo run --release  # http://127.0.0.1:8936
+
+## Architecture
+
+- Diagram: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/architecture.png
+- README: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/README.md
+
+## Use cases / When to use
+
+- Check Taiwan reservoir storage, river and groundwater conditions in one map.
+- Query water layers through OGC API Features, WFS, WMS or STAC-style endpoints.
+- Review drought indices and source coverage, with gaps labelled cannot_judge.
+- Find official live-camera and agency links for water events.
+
+Not for: Not an official agency system and not a flood forecast; unavailable or stale data is cannot_judge, never zero or safe.
+
+## Documentation index
+
+- docs/AI.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/AI.md
+- docs/API.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/API.md
+- docs/AUDIT.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/AUDIT.md
+- docs/BENCHMARK.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/BENCHMARK.md
+- docs/BUILD.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/BUILD.md
+- docs/COLLECTOR.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/COLLECTOR.md
+- docs/DEMO.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/DEMO.md
+- docs/DROUGHT-INDICES.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/DROUGHT-INDICES.md
+- docs/GEO-FORMATS.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/GEO-FORMATS.md
+- docs/OBSERVABILITY.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/OBSERVABILITY.md
+- docs/OGC-STAC.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/OGC-STAC.md
+- docs/PERSONAL-DATA-PROTECTION.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/PERSONAL-DATA-PROTECTION.md
+- docs/PRIVACY.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/PRIVACY.md
+- docs/PROMOTION-DRAFTS.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/PROMOTION-DRAFTS.md
+- docs/SBOM.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/SBOM.md
+- docs/SIGNING.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/SIGNING.md
+- docs/SPEC-COMPLIANCE.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/SPEC-COMPLIANCE.md
+- docs/STRENGTHS.md: https://github.com/thorughbred78ai-svg/taiwan-water-hub/blob/main/docs/STRENGTHS.md
+
+## Limits
+
+Not an official agency system and not a flood forecast; unavailable or stale data is cannot_judge, never zero or safe.
+Missing or unavailable data is reported as cannot_judge — never as safe, good, or zero. AI output requires professional judgement.

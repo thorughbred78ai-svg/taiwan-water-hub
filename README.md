@@ -39,6 +39,15 @@ Bilingual zh-TW / English UI; in English mode only proper nouns
 
 ![Screenshot](docs/screenshot.png)
 
+## Use cases / When to use
+
+- Check Taiwan reservoir storage, river and groundwater conditions in one map.
+- Query water layers through OGC API Features, WFS, WMS or STAC-style endpoints.
+- Review drought indices and source coverage, with gaps labelled cannot_judge.
+- Find official live-camera and agency links for water events.
+
+Not for: Not an official agency system and not a flood forecast; unavailable or stale data is cannot_judge, never zero or safe.
+
 ## Architecture
 
 ![Taiwan Water Hub architecture: official water data, ERA5 reanalysis and tw.live links feed one Rust service with a 16-category collector, MapLibre GIS, indicators and OGC/WFS/WMS interfaces, serving a bilingual browser map, GIS clients and API consumers; gaps are cannot_judge.](docs/architecture.png)
