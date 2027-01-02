@@ -39,6 +39,25 @@ Bilingual zh-TW / English UI; in English mode only proper nouns
 
 ![Screenshot](docs/screenshot.png)
 
+## Architecture
+
+![Taiwan Water Hub architecture: official water data, ERA5 reanalysis and tw.live links feed one Rust service with a 16-category collector, MapLibre GIS, indicators and OGC/WFS/WMS interfaces, serving a bilingual browser map, GIS clients and API consumers; gaps are cannot_judge.](docs/architecture.png)
+
+<details>
+<summary>Architecture diagram source (Mermaid)</summary>
+
+```mermaid
+flowchart LR
+  SRC[Official water data + ERA5 + tw.live links] --> HUB[Rust service: 16-category collector]
+  HUB --> GIS[MapLibre GIS + indicators]
+  HUB --> OGC[OGC Features / WFS / WMS]
+  GIS --> WEB[Bilingual browser map]
+  OGC --> CLIENT[GIS clients / API consumers]
+```
+
+</details>
+
+
 ## Quick start
 
 ```bash
