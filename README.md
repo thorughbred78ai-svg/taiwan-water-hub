@@ -103,7 +103,7 @@ Corp and other authorities prevail.
 OGC API - Features (`/ogc`, `/ogc/collections/{id}/items` GeoJSON) ·
 WFS 2.0 (`/wfs`, GeoJSON/GML) · WMS 1.3 (`/wms`, SVG/BMP GetMap +
 JSON GetFeatureInfo) — see
-[docs/API.md](docs/API.md), [SKILL.md](SKILL.md),
+[docs/API.md](docs/API.md), [docs/OGC-STAC.md](docs/OGC-STAC.md) (English OGC/STAC guide), [SKILL.md](SKILL.md),
 [mcp/README.md](mcp/README.md), [telegram/README.md](telegram/README.md).
 
 Runs on 127.0.0.1:8936 with systemd socket activation and 600s idle
