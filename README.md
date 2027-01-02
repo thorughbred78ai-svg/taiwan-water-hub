@@ -1,5 +1,19 @@
 # Taiwan Water Hub
 
+## Docker (one command)
+
+```bash
+docker run --rm -p 127.0.0.1:8936:8936 ghcr.io/thorughbred78ai-svg/taiwan-water-hub:latest
+# then open http://127.0.0.1:8936/
+```
+
+Or build locally: `docker compose up --build`. The container binds
+`0.0.0.0:8936` internally; the example publishes on loopback only.
+This service has no login by default — do not expose it to the public
+internet without a reverse proxy / access control. Docker 一鍵啟動如上；
+預設僅綁本機，對外暴露前請加存取控制。
+
+
 [繁體中文](README.md) | [English](README.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Français](README.fr.md) | [Deutsch](README.de.md)
 
 <!-- hh-flagship-demo-v1 -->
